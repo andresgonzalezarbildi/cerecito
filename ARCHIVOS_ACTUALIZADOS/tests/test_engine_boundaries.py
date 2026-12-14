@@ -14,7 +14,7 @@ from decimal import Decimal
 
 class EngineBoundaryTests(unittest.TestCase):
     def setUp(self):
-        period=patch.object(cargar_lote,'invoice_search_period',return_value=('01/01/26','12/10/26'))
+        period=patch.object(cargar_lote,'invoice_search_period',return_value=('01/06/26','12/10/26'))
         period.start()
         self.addCleanup(period.stop)
     def test_confirmation_records_invoice_identity_before_single_submit(self):
@@ -115,7 +115,7 @@ class EngineBoundaryTests(unittest.TestCase):
         with patch.object(cargar_lote,'refresh_list',return_value={'filas':rows,'consulta_completa':True}) as query:
             absent,_=cargar_lote.absence(MagicMock(),invoice)
             self.assertTrue(absent)
-            self.assertTrue(query.call_args.kwargs['require_complete'])
+            self.assertFalse(query.call_args.kwargs['require_complete'])
 
     def test_same_supplier_number_other_series_requires_verification(self):
         invoice={'cfe':{'fecha':'2026-10-01','numero':'67','serie':'A'},'proveedor':{'codigoZeta':'P1'}}
@@ -221,7 +221,7 @@ class EngineBoundaryTests(unittest.TestCase):
         pagination.locator.return_value.count.return_value=1
         grid=MagicMock()
         grid.evaluate.side_effect=lambda js:[{'number':['944867','71267','67'][position[0]-1],'supplier':'P1','series':'A','docid':str(position[0])}]
-        filters={'#vDOCFECHA1':'01/01/26','#vDOCFECHA1_TO':'13/10/26','#vFILTERFULLTEXT':'67'}
+        filters={'#vDOCFECHA1':'01/06/26','#vDOCFECHA1_TO':'13/10/26','#vFILTERFULLTEXT':'67'}
         def locator(selector):
             if selector=='#GRIDPAGINATIONBARContainer_DVPaginationBar':return pagination
             if selector=='#GridContainerTbl':return grid
@@ -229,14 +229,22 @@ class EngineBoundaryTests(unittest.TestCase):
         page.locator.side_effect=locator
         page.expect_response.side_effect=lambda *args,**kwargs:nullcontext(MagicMock())
         with patch.object(zeta_compras,'set_control'),patch.object(zeta_compras,'click_readonly',side_effect=lambda target:position.__setitem__(0,position[0]+1)),patch.object(zeta_compras,'wait_value',side_effect=lambda read,valid,message:self.assertTrue(valid(read()))):
-            result=zeta_compras.refresh_list(page,'01/01/26','13/10/26','67')
+            result=zeta_compras.refresh_list(page,'01/06/26','13/10/26','67')
             position[0]=1
-            early=zeta_compras.refresh_list(page,'01/01/26','13/10/26','67',stop_when=lambda row:row['number']=='944867')
+            early=zeta_compras.refresh_list(page,'01/06/26','13/10/26','67',stop_when=lambda row:row['number']=='944867')
+            position[0]=1
+            pagination.inner_text.side_effect=lambda:f'Página {position[0]} de 70'
+            filters['#vFILTERFULLTEXT']='13'
+            bounded=zeta_compras.refresh_list(page,'01/06/26','13/10/26','13',require_complete=False)
         self.assertEqual([r['number'] for r in result['filas']],['944867','71267','67'])
         self.assertEqual(result['paginas'],3)
         self.assertTrue(result['consulta_completa'])
         self.assertFalse(early['consulta_completa'])
         self.assertEqual(len(early['filas']),1)
+        self.assertEqual(position[0],1)
+        self.assertEqual(bounded['paginas'],70)
+        self.assertFalse(bounded['consulta_completa'])
+        self.assertEqual(len(bounded['filas']),1)
 
 
 if __name__=='__main__':unittest.main()

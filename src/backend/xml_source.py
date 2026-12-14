@@ -27,6 +27,39 @@ class SourceError(ValueError):
     pass
 
 
+KNOWN_INDICATORS=set(VAT_RATES)|{'5','6','7'}
+
+
+def validate_tax_treatments(choices):
+    if not isinstance(choices,dict):raise SourceError('Tratamientos de IVA inválidos.')
+    for indicator,rate in choices.items():
+        if not isinstance(indicator,str) or not indicator.isdigit() or indicator in KNOWN_INDICATORS:
+            raise SourceError('Solo se puede elegir el tratamiento de indicadores fiscales no reconocidos.')
+        if not isinstance(rate,str) or rate not in {'1','2','3'}:
+            raise SourceError('Elegí IVA 0%, 10% o 22%.')
+    return choices
+
+
+def apply_tax_treatments(source, choices):
+    """Copia contable: conserva XML, hashes, totales e indicador original."""
+    validate_tax_treatments(choices)
+    result=deepcopy(source)
+    for line in result['lineas']+result.get('descuentosRecargosGlobales',[]):
+        original=str(line.get('indicadorIVAOriginal',line['indicadorIVA']))
+        if original in choices:
+            line['indicadorIVAOriginal']=original
+            line['indicadorIVA']=choices[original]
+    # En una factura íntegramente sin IVA, bruto y neto son el mismo importe.
+    # Algunos emisores usan otra marca de MntBruto para ese tratamiento.
+    monetary=[line for line in result['lineas'] if line['indicadorIVA'] not in {'5','6','7'} and decimal_value(line['monto'])!=0]
+    if result['mntBruto'] not in {'0','1'} and monetary and all(
+            line['indicadorIVA'] in VAT_RATES and VAT_RATES[line['indicadorIVA']]==0 for line in monetary
+        ) and all(cents(result['totales'].get(key,'0'))==0 for key in ('ivaMin','ivaBas')):
+        result['mntBrutoOriginal']=result['mntBruto']
+        result['mntBruto']='0'
+    return result
+
+
 def child(parent, name, required=True):
     nodes = [] if parent is None else parent.findall('{*}' + name)
     if len(nodes) > 1 or (required and len(nodes) != 1):
@@ -53,7 +86,18 @@ def cents(number):
     return decimal_value(number).quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def parse_xml(content, filename=''):
+def envelope_recipient(root):
+    """Contexto del sobre original; nunca tomar el receptor de otro CFE."""
+    if root.tag.split('}')[-1] != 'EnvioCFE_entreEmpresas':
+        return None
+    cover = child(root, 'Caratula', required=False)
+    if cover is None:
+        return None
+    return {'receptor': value(cover, 'RutReceptor', ''),
+            'emisor': value(cover, 'RUCEmisor', '')}
+
+
+def parse_xml(content, filename='', envelope_context=None):
     if len(content) > 8 * 1024 * 1024 or b'<!DOCTYPE' in content.upper() or b'<!ENTITY' in content.upper():
         raise SourceError('XML demasiado grande o con declaraciones de entidades.')
     root = ET.fromstring(content)
@@ -65,9 +109,18 @@ def parse_xml(content, filename=''):
     if len(headers) != 1 or len(details) != 1:
         raise SourceError('Encabezado o detalle ausente/repetido.')
     header = headers[0]
-    ident, emitter, receiver, totals = [child(header, tag) for tag in ('IdDoc','Emisor','Receptor','Totales')]
+    ident, emitter, totals = [child(header, tag) for tag in ('IdDoc','Emisor','Totales')]
+    receiver = child(header, 'Receptor', required=False)
     rut = value(emitter,'RUCEmisor')
-    target_rut = value(receiver,'DocRecep')
+    if receiver is not None:
+        target_rut = value(receiver,'DocRecep')
+    else:
+        context = envelope_context if envelope_context is not None else envelope_recipient(root)
+        if not context or not re.fullmatch(r'\d{12}', context['receptor']):
+            raise SourceError('Falta Receptor y no hay un RutReceptor válido en la carátula del envío.')
+        if context['emisor'] != rut:
+            raise SourceError('El emisor del CFE no coincide con la carátula del envío sin Receptor.')
+        target_rut = context['receptor']
     kind, series, number = [value(ident,tag) for tag in ('TipoCFE','Serie','Nro')]
     if not re.fullmatch(r'\d{12}',rut) or not number.isdigit() or int(number) == 0 or not series:
         raise SourceError('Identidad fiscal incompleta.')
@@ -75,9 +128,12 @@ def parse_xml(content, filename=''):
         'netoMin':'MntNetoIvaTasaMin','netoBas':'MntNetoIVATasaBasica',
         'noGravado':'MntNoGrv','exento':'MntExe','ivaMin':'MntIVATasaMin',
         'ivaBas':'MntIVATasaBasica','total':'MntTotal'}.items()}
-    for name, tag in {'suspenso':'MntIVaenSusp', 'impuestoPercibido':'MntImpuestoPerc', 'pagar':'MntPagar'}.items():
+    for name, tag in {'suspenso':'MntIVaenSusp', 'impuestoPercibido':'MntImpuestoPerc', 'pagar':'MntPagar',
+                      'retenido':'MntTotRetenido','noFacturable':'MontoNF'}.items():
         amount=value(totals,tag,'')
         if amount:fiscal[name]=str(decimal_value(amount))
+    retained=[{'codigo':value(node,'CodRet',''),'importe':str(decimal_value(value(node,'ValRetPerc')))}
+              for node in totals.findall('{*}RetencPercep') if value(node,'ValRetPerc','')]
     items=[]
     for index,item in enumerate(details[0].findall('{*}Item')):
         if kind=='181' and nodes[0].find('{*}eRem') is not None:
@@ -104,15 +160,26 @@ def parse_xml(content, filename=''):
             'motivo': value(ref, 'RazonRef', ''),
         }
         if any(reference.values()):references.append(reference)
+    global_adjustments=[]
+    for section in nodes[0].findall('.//{*}DscRcgGlobal'):
+        for adjustment in section.findall('{*}DRG_Item'):
+            global_adjustments.append({'linea':value(adjustment,'NroLinDR'),
+                'movimiento':value(adjustment,'TpoMovDR'),'tipo':value(adjustment,'TpoDR'),
+                'valor':str(decimal_value(value(adjustment,'ValorDR'))),
+                'indicadorIVA':value(adjustment,'IndFactDR',''),
+                'descripcion':value(adjustment,'GlosaDR','')})
     return {'clave':'|'.join((rut,kind,series,str(int(number)))), 'archivo':filename,
             'sha256CFE':hashlib.sha256(ET.canonicalize(ET.tostring(nodes[0],encoding='unicode'),strip_text=True,rewrite_prefixes=True).encode('utf-8')).hexdigest(),
             'sha256XML':hashlib.sha256(content).hexdigest(),'rut':rut,'receptor':target_rut,
+            'receptorOrigen':'cfe' if receiver is not None else 'caratula',
             'dirRecep':value(receiver,'DirRecep',''),
             'nombre':value(emitter,'RznSoc'),'tipo':kind,'serie':series,'numero':str(int(number)),
             'fecha':value(ident,'FchEmis'),'moneda':value(totals,'TpoMoneda','') if kind=='181' else value(totals,'TpoMoneda'),
             'tipoCambio':value(totals,'TpoCambio',''),'mntBruto':value(ident,'MntBruto','0'),'formaPagoXML':value(ident,'FmaPago',''),
             'ajustesGlobales':any(len(section) or (section.text or '').strip()
                                   for section in nodes[0].findall('.//{*}DscRcgGlobal')),
+            'descuentosRecargosGlobales':global_adjustments,
+            'retencionesPercepciones':retained,
             'totales':fiscal,'lineas':items,'referencias':references,
             'retencionesXML':ET.tostring(nodes[0],encoding='unicode') if kind in {'181','182','183'} else None,
             'alcance':'Identidad y consistencia fiscal; no verifica firma digital ni aceptación por DGI.'}
@@ -126,11 +193,12 @@ def read_xml_documents(content, filename=''):
     nodes=[root] if root.tag.split('}')[-1]=='CFE' else root.findall('.//{*}CFE')
     if not nodes:raise SourceError('XML sin CFE: '+filename)
     if len(nodes)>1000:raise SourceError('Demasiados CFE en el XML: '+filename)
+    context = envelope_recipient(root)
     records=[]
     for index,node in enumerate(nodes):
         name=filename if len(nodes)==1 else filename+'#CFE-'+str(index+1)
         raw=content if len(nodes)==1 else ET.tostring(node,encoding='utf-8',xml_declaration=True)
-        try:source=parse_xml(raw,name)
+        try:source=parse_xml(raw,name,envelope_context=context)
         except (SourceError,ET.ParseError) as error:
             raise SourceError(name+': '+str(error)) from error
         source.update(sha256XML=hashlib.sha256(content).hexdigest(),archivoXMLOriginal=filename,indiceCFE=index)
@@ -237,18 +305,55 @@ def rounding_line_indices(source, tolerance=Decimal('1.00')):
     return result
 
 
+def signed_global_nonbillable_amount(adjustment):
+    """El movimiento determina el signo. Algunos emisores ya firman el descuento."""
+    amount=decimal_value(adjustment['valor'])
+    if adjustment['movimiento']=='D':
+        return -abs(amount)
+    return amount
+
+
 def payable_rounding(source, indices, tolerance):
     totals=source['totales']
     fiscal=cents(totals['total'])
     delta=cents(totals.get('pagar',fiscal))-fiscal
-    if not delta or abs(delta)>min(tolerance,Decimal('1.00')):
+    retained=cents(totals.get('retenido','0'))
+    if delta and retained:
+        components=source.get('retencionesPercepciones',[])
+        declared=sum((cents(item['importe']) for item in components),Decimal(0))
+        nf=cents(totals.get('noFacturable','0'))
+        origins=[i for i in rounding_line_indices(source,Decimal('1')) if source['lineas'][i]['indicadorIVA'] in {'6','7'}]
+        rounding=sum(((-abs(decimal_value(source['lineas'][i]['monto'])) if source['lineas'][i]['indicadorIVA']=='7'
+                       else decimal_value(source['lineas'][i]['monto'])) for i in origins),Decimal(0))
+        rounding+=sum((signed_global_nonbillable_amount(adj)
+                       for adj in source.get('descuentosRecargosGlobales',[]) if adj['tipo']=='1' and adj['indicadorIVA'] in {'6','7'} and adj['movimiento'] in {'D','R'}),Decimal(0))
+        if (not components or declared==abs(retained)) and abs(nf)<=1 and cents(rounding)==nf:
+            for signed_retained in (abs(retained),-abs(retained)):
+                if signed_retained+nf==delta:
+                    return {'monto':str(delta),'origenes':origins,'tipo':'percepcion_retencion',
+                            'descripcion':('Percepción' if signed_retained>0 else 'Retención')+(' y redondeo' if nf else ''),
+                            'obligatorio':True,'retencionPercepcion':str(signed_retained),'redondeo':str(nf),
+                            'componentesXML':components}
+    if not delta:
         return None
+    # Para diferencias no explicadas por el redondeo o la retención, conservar
+    # los importes fiscales originales y representar la diferencia aparte.
+    fallback={'monto':str(delta),'origenes':[],'tipo':'diferencia_importe_pagar',
+              'descripcion':'Diferencia importe a pagar','obligatorio':True}
+    if abs(delta)>min(tolerance,Decimal('1.00')):
+        return fallback
     origins=[i for i in indices if source['lineas'][i]['indicadorIVA'] in {'6','7'}]
     amount=sum(((-abs(decimal_value(source['lineas'][i]['monto'])) if source['lineas'][i]['indicadorIVA']=='7'
                  else decimal_value(source['lineas'][i]['monto'])) for i in origins),Decimal(0))
     if origins and amount==delta:
         return {'monto':str(delta),'origenes':sorted(origins)}
-    return None
+    globals_nf=[g for g in source.get('descuentosRecargosGlobales',[])
+                if g['indicadorIVA'] in {'6','7'} and g['tipo']=='1']
+    global_amount=sum((signed_global_nonbillable_amount(g)
+                       for g in globals_nf if g['movimiento'] in {'D','R'}),Decimal(0))
+    if globals_nf and amount+global_amount==delta:
+        return {'monto':str(delta),'origenes':sorted(origins),'ajustesGlobales':globals_nf}
+    return fallback
 
 
 def tax_breakdown(source, excluded):
@@ -304,6 +409,63 @@ def group_plan_by_vat(lines):
     return result
 
 
+def apply_global_adjustments(source, lines):
+    """Distribuir ajustes por su IVA y conciliar con las bases fiscales finales."""
+    adjustments=source.get('descuentosRecargosGlobales')
+    if not adjustments:
+        raise SourceError('Volvé a importar el ZIP para leer los descuentos y recargos globales.')
+    groups={line['indicadorIVA']:line for line in lines}
+    amounts={vat:decimal_value(line['netoPropuesto5Decimales']) for vat,line in groups.items()}
+    before=dict(amounts)
+    for adj in adjustments:
+        movement,kind,vat=adj['movimiento'],adj['tipo'],adj['indicadorIVA']
+        value_dr=decimal_value(adj['valor'])
+        # Un descuento no facturable fijo (D / 1 / 7) puede venir con
+        # signo negativo en ValorDR. El signo no se aplica dos veces.
+        signed_nonbillable_discount=(movement=='D' and kind=='1' and vat=='7')
+        if movement not in {'D','R'} or kind not in {'1','2'} or (value_dr<0 and not signed_nonbillable_discount):
+            raise SourceError('Descuento o recargo global con movimiento, tipo o valor inválido.')
+        if vat in {'6','7'}:
+            if kind!='1':raise SourceError('Ajuste no facturable global porcentual sin base identificable.')
+            continue
+        eligible=[vat] if vat else [key for key in groups if key in {'1','2','3','12'}]
+        if not eligible or any(key not in groups for key in eligible):
+            raise SourceError('El ajuste global no identifica un grupo de IVA presente en la factura.')
+        weights={key:max(Decimal(0),amounts[key])*(1+VAT_RATES[key] if source['mntBruto']=='1' else 1)
+                 for key in eligible}
+        total=sum(weights.values())
+        if total<=0 and value_dr:raise SourceError('El ajuste global no tiene una base positiva para distribuir.')
+        if kind=='2' and movement=='D' and value_dr>100:
+            raise SourceError('Descuento global porcentual mayor al 100%.')
+        remaining=value_dr
+        for index,key in enumerate(eligible):
+            if kind=='2':
+                portion=weights[key]*value_dr/100
+            elif index==len(eligible)-1:
+                portion=remaining
+            elif total:
+                portion=(value_dr*weights[key]/total).quantize(PRECISION,rounding=ROUND_HALF_UP)
+            else:
+                portion=Decimal(0)
+            if kind=='1':remaining-=portion
+            if source['mntBruto']=='1':portion/=1+VAT_RATES[key]
+            amounts[key]+=portion if movement=='R' else -portion
+            if amounts[key]<0:raise SourceError('El descuento global deja una base negativa.')
+    totals=source['totales']
+    targets={'1':cents(totals.get('noGravado','0'))+cents(totals.get('exento','0')),
+             '2':cents(totals['netoMin']),'3':cents(totals['netoBas']),
+             '11':cents(totals.get('impuestoPercibido','0')),'12':cents(totals.get('suspenso','0'))}
+    for key,line in groups.items():
+        net=targets[key]
+        if abs(cents(amounts[key])-net)>Decimal('.02'):
+            raise SourceError('Los descuentos/recargos globales no reproducen la base XML de '+VAT_LABELS[key]+'.')
+        tax=cents(net*VAT_RATES[key])
+        line.update(netoPropuesto5Decimales=str(net.quantize(PRECISION)),
+                    baseEsperada=str(net),ivaEsperado=str(tax),totalEsperado=str(net+tax))
+    return [{'indicadorIVA':key,'baseAntes':str(cents(before[key])),
+             'baseFinal':str(targets[key]),'ajusteNeto':str(targets[key]-cents(before[key]))} for key in groups]
+
+
 def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Decimal('0')):
     """Plan de importes a cinco decimales; no habilita escrituras ni inventa códigos.
 
@@ -311,6 +473,7 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
     Los totales se verifican después de aplicar la agrupación solicitada.
     La regla de cálculo concreta de Zeta debe validarse aparte por formulario.
     """
+    source=apply_tax_treatments(source,invoice.get('tratamientosIVA',{}))
     if source['receptor'] != expected_receiver:
         raise SourceError('El receptor del XML no es la empresa de Zeta.')
     if source['tipo'] not in {'111', '112'}:
@@ -320,8 +483,6 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
     is_credit_note = source['tipo'] == '112'
     if is_credit_note and cents(source['totales']['total']) <= 0:
         raise SourceError('Nota de crédito sin monto fiscal positivo; requiere revisión antes de cargar.')
-    if source.get('ajustesGlobales'):
-        raise SourceError('Completar en Zeta los descuentos o recargos globales para conservar el total del comprobante.')
     if invoice.get('proveedor',{}).get('rut') != source['rut']:
         raise SourceError('El RUT correlacionado no coincide con el XML.')
     if source['clave'] != invoice.get('clave'):
@@ -346,7 +507,10 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
     no_monetarias=[i for i in non_monetary_line_indices(source) if i not in included]
     auto_rounding=[i for i in rounding_line_indices(source,rounding_tolerance) if i not in manual_ignored and i not in included]
     assigned=sorted(set(manual_ignored) | set(no_monetarias) | set(auto_rounding))
-    grouped=invoice.get('agruparPorIVA') is True
+    candidate=payable_rounding(source,rounding_line_indices(source,rounding_tolerance),rounding_tolerance)
+    grouped=invoice.get('agruparPorIVA') is True or bool(source.get('ajustesGlobales')) or decimal_value(source['totales'].get('retenido','0'))!=0 or bool(candidate and candidate.get('obligatorio'))
+    if source.get('ajustesGlobales') and any(source['lineas'][i]['indicadorIVA'] in VAT_RATES and decimal_value(source['lineas'][i]['monto'])!=0 for i in manual_ignored):
+        raise SourceError('Volvé a incluir las líneas fiscales ignoradas para distribuir el descuento global completo.')
     result=[]
     bases=dict.fromkeys(VAT_RATES, Decimal(0))
     taxes=dict.fromkeys(VAT_RATES, Decimal(0))
@@ -389,11 +553,13 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
     if not result:
         raise SourceError('El comprobante quedó sin líneas con importe para cargar.')
     adjustment=None
+    applied_globals=[]
     if grouped:
         result=group_plan_by_vat(result)
-        candidate=payable_rounding(source,rounding_line_indices(source,rounding_tolerance),rounding_tolerance)
+        if source.get('ajustesGlobales'):
+            applied_globals=apply_global_adjustments(source,result)
         if 'pagar' in source['totales'] and cents(source['totales']['pagar'])!=cents(source['totales']['total']):
-            load_rounding=invoice.get('cargarRedondeo') is True or bool(invoice.get('destinoRedondeo'))
+            load_rounding=invoice.get('cargarRedondeo') is True or bool(invoice.get('destinoRedondeo')) or bool(source.get('ajustesGlobales')) or bool(candidate and candidate.get('obligatorio'))
             if not load_rounding and candidate and abs(cents(source['totales']['pagar'])-cents(source['totales']['total']))<=rounding_tolerance:
                 pass
             elif not candidate:
@@ -401,6 +567,9 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
             else:
                 adjustment=candidate
                 target=invoice.get('destinoRedondeo')
+                if not target and (source.get('ajustesGlobales') or candidate.get('obligatorio')):
+                    default_line=next((line for line in result if line['indicadorIVA']=='1'),result[0]) if candidate.get('tipo')=='diferencia_importe_pagar' else result[0]
+                    target={key:default_line[key] for key in ('tipoDestino','codigoZeta','descripcionZeta')}
                 if not isinstance(target,dict) or not str(target.get('codigoZeta','')).strip() or not str(target.get('descripcionZeta','')).strip():
                     raise SourceError('Elegí el destino del redondeo de '+adjustment['monto']+' en Agrupar por IVA.')
                 if {line['tipoDestino'] for line in result}!={target.get('tipoDestino')}:
@@ -423,9 +592,13 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
         raise SourceError('El total calculado difiere '+str(sum(bases.values())+sum(taxes.values())-cents(source['totales']['total']))+'; tolerancia por comprobante '+str(rounding_tolerance)+'. Revisá las líneas y el XML.')
     differences={key:str(computed-cents(source['totales'][key])) for key,computed in expectations.items() if computed!=cents(source['totales'][key])}
     total_difference=sum(bases.values())+sum(taxes.values())-cents(source['totales']['total'])
-    if total_difference:differences['total']=str(total_difference)
+    if total_difference:
+        if adjustment and adjustment.get('tipo')=='diferencia_importe_pagar':
+            raise SourceError('Las líneas fiscales deben cuadrar con el total XML antes de añadir la diferencia del importe a pagar.')
+        differences['total']=str(total_difference)
     if bases['1']!=exempt_total:differences['exento']=str(bases['1']-exempt_total)
     plan={'clave':source['clave'],'sha256XML':source['sha256XML'],'mntBruto':source['mntBruto'],
+            'mntBrutoOriginal':source.get('mntBrutoOriginal',source['mntBruto']),
             'agrupadoPorIVA':grouped,
             'tipoOperacion':'nota_credito_compra' if is_credit_note else 'compra',
             'signoContable':-1 if is_credit_note else 1,
@@ -438,15 +611,18 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
                           'iva':str(cents(source['totales']['ivaMin'])+cents(source['totales']['ivaBas'])),
                           'total':source['totales']['total']},
             'lineas':result,'totales':{**{k:str(v) for k,v in expectations.items()},'noGravado':str(bases['1'])},
+            'ajustesGlobalesAplicados':applied_globals,
+            'tratamientosIVA':dict(invoice.get('tratamientosIVA',{})),
             'total':source['totales']['total'],'guardar_habilitado':False,
             'pendiente':'Validar selección contable y redondeo de Zeta por formulario. Requiere autorización antes de guardar factura real.'}
     if adjustment:
         amount=decimal_value(adjustment['monto'])
         result.append(dict(target,esRedondeo=True,origenes=adjustment['origenes'],indicadorIVA='1',ivaZeta='1',
-                           descripcionXML='Redondeo',cantidadXML='1',montoXML=str(amount),
+                           descripcionXML=adjustment.get('descripcion','Redondeo'),cantidadXML='1',montoXML=str(amount),
                            netoPropuesto5Decimales=str(amount.quantize(PRECISION)),
                            baseEsperada=str(amount),ivaEsperado='0.00',totalEsperado=str(amount)))
         plan['ajusteRedondeo']=adjustment
+        if adjustment.get('obligatorio'):plan['ajusteNoGravado']=adjustment
         plan['totalesZeta']={**plan['totalesXML'],
                            'neto':str(decimal_value(plan['totalesXML']['neto'])+amount),
                            'total':str(cents(source['totales']['pagar']))}

@@ -5,7 +5,7 @@ import argparse
 import csv
 from collections import Counter
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 import hashlib
 import json
@@ -15,12 +15,12 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 from conciliar import BASE,one_file,already_registered,invoice_issues,read_excel,match_zeta
 from revisar_lote import source_index
-from xml_source import preview_net_lines,ignored_line_indices,non_monetary_line_indices,rounding_line_indices,validate_zeta_vat_choice
+from xml_source import preview_net_lines,ignored_line_indices,non_monetary_line_indices,rounding_line_indices,validate_zeta_vat_choice,apply_tax_treatments
 from chrome_connection import connect_chrome,choose_page
 from zeta_compras import LIST,refresh_list,prepare_header,select_supplier_exact,set_control,localized,money,unit_price,input_price,tax_rate,adapt_zeta_rounding,read_totals,confirm_once,SupplierApprovalRequired,validate_supplier_catalog,finish_cash_payment
 from zeta_ui_runtime import wait_path,wait_value,select_article,prompt_frame,open_prompt,click_readonly,select_prompt_result
 from informe_pendientes import write_report
-from search_scope import invoice_search_period
+from search_scope import invoice_search_period, search_period, search_window
 from zeta_bot import exclusive_lock,save_state,append_ledger,unresolved_attempts,stamp
 
 REPORT=BASE/'salida/lote/carga.json'
@@ -140,7 +140,7 @@ def recover_list(page,expected_company,*,allow_company_id=False):
             if active_id!=expected_company['id']:
                 raise ValueError('La empresa activa cambió durante el lote.')
             return {**expected_company,'recuperada_por':'id_empresa','fecha_recuperacion':stamp()}
-    control=refresh_list(page,'01/01/26',date.today().strftime('%d/%m/%y'),control_value('numero'))
+    control=refresh_list(page,*search_period(),control_value('numero'),require_complete=False)
     proof=verify_company(page,control)
     if proof['id']!=expected_company['id'] or proof['rut']!=expected_company['rut']:
         raise ValueError('No se pudo restablecer la empresa del lote.')
@@ -200,6 +200,7 @@ def verify_company(page,control):
 
 
 def plan_for(invoice,source):
+    source=apply_tax_treatments(source,invoice.get('tratamientosIVA',{}))
     # El centro vacío es una elección válida; nunca se reemplaza por un área.
     invoice=deepcopy(invoice)
     invoice.setdefault('zeta',{})['centroCosto']=invoice.get('zeta',{}).get('centroCosto') or ''
@@ -239,6 +240,39 @@ def plan_for(invoice,source):
     return invoice,plan,profile
 
 
+def download_batch_index(page, invoices, cancelled=None, progress=None):
+    """Un único Excel actualizado para buscar el lote en memoria, sin paginar."""
+    from zeta_export import apply_export_filters, download_excel, validate_export
+    parse=lambda value:datetime.strptime(value,'%d/%m/%y').date()
+    start,end=search_period()
+    directory=BASE/'salida/indices_zeta'/datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    print('Descargando Excel de Zeta una vez para revisar todo el lote, sin recorrer páginas…',flush=True)
+    if progress:progress('Aplicando el período de búsqueda en Zeta…')
+    apply_export_filters(page,start,end)
+    path=download_excel(page,directory,cancelled or (lambda:False),progress=progress)
+    if progress:progress('Leyendo el Excel descargado y preparando la comparación…')
+    count=validate_export(path)
+    rows,info=read_excel(path) if count else ([],[])
+    if len(rows)!=count:raise ValueError('El Excel no se pudo leer completo.')
+    if any(date.fromisoformat(s['fecha_desde_filtro'])!=parse(start)
+           for s in info if s.get('fecha_desde_filtro')):
+        raise ValueError('El Excel descargado no refleja la fecha desde solicitada ('+start+'). Revisá las fechas de Zeta antes de reintentar.')
+    index={}
+    for row in rows:index.setdefault(row['numero'],[]).append(row)
+    return {'filas_por_numero':index,'desde':start,'hasta':end,
+            'archivo':str(path),'sha256':checksum(path),'fecha':stamp()}
+
+
+def batch_index_matches(invoice, snapshot):
+    rows=snapshot['filas_por_numero']
+    candidates=rows.get(str(invoice['cfe']['numero']),[])+rows.get('0',[])
+    matches=[]
+    for row in candidates:
+        status,reason=match_zeta(invoice,row)
+        if status in {'seguro','revisar'}:matches.append((row,status,reason))
+    return matches
+
+
 def absence(page,invoice,*,target_docid='',scan_all=False):
     start,end=invoice_search_period(invoice['cfe']['fecha'],today=date.today())
     number=str(invoice['cfe']['numero'])
@@ -247,16 +281,18 @@ def absence(page,invoice,*,target_docid='',scan_all=False):
     def found(row):
         return same_number(row) and (not target_docid or
             (row.get('docid')==target_docid and row.get('series')==invoice['cfe']['serie']))
-    query=refresh_list(page,start,end,number,require_complete=True,stop_when=None if scan_all else found)
+    query=refresh_list(page,start,end,number,require_complete=False,stop_when=None if scan_all else found)
     if scan_all and not query.get('consulta_completa'):
         raise ValueError('Búsqueda incompleta de la cabecera parcial.')
     if any(same_number(row) for row in query['filas']):return False,[query]
     if invoice['proveedor'].get('generico'):
         day=date.fromisoformat(invoice['cfe']['fecha']).strftime('%d/%m/%y')
-        generic=refresh_list(page,day,day,'',require_complete=True)
+        generic=refresh_list(page,day,day,'',require_complete=False)
         total=format(Decimal(str(invoice['cfe']['total'])),',.2f').translate(str.maketrans({',':'.','.':','}))
         matches=[r for r in generic['filas'] if r.get('supplier')==invoice['proveedor']['codigoZeta'] and r.get('number','') in {'','0',None} and re.search(r'(?<![\d.,])'+re.escape(total)+r'(?![\d.,])',r.get('text',''))]
         if matches:return False,[query,dict(generic,coincidencias_genericas=matches)]
+        if not generic.get('consulta_completa'):
+            raise ValueError('Búsqueda incompleta del proveedor genérico; revisar su Excel.')
     if not query.get('consulta_completa'):raise ValueError('Busqueda incompleta; no se demuestra ausencia.')
     return True,[query]
 
@@ -478,8 +514,14 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
     global ROUNDING_TOLERANCE
     report={'inicio':stamp(),'guardado_real':False,'modo':'GUARDAR' if save else 'SOLO_REVISAR','comprobantes':[]}
     invoices=[]
+    def stage(message):
+        if cancelled and cancelled():raise InterruptedError('Operación cancelada antes de procesar comprobantes.')
+        report['paso_actual']=message
+        print(message,flush=True)
+        if progress:progress({'fase':'preparacion','mensaje':message})
     try:
         with exclusive_lock(BASE/'estado/bot.lock'):
+            stage('Preparando el lote…')
             if payload is None:
                 input_path=one_file(BASE/'entrada/cerecito','.json');input_hash=checksum(input_path)
                 payload=json.loads(input_path.read_text(encoding='utf-8-sig'))
@@ -501,7 +543,7 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
             if duplicates_only and save:raise ValueError('La búsqueda previa no permite guardar.')
             input_files=([input_path] if input_path else [])+history_files+[BASE/'configuracion_zeta.json']+[p for p in (BASE/'entrada/xml').iterdir() if p.suffix.lower() in {'.xml','.zip'}]
             fingerprints={str(p):checksum(p) for p in input_files}
-            # Confirmados locales no deciden duplicados: consultar Zeta siempre.
+            # El Excel recién descargado decide duplicados del lote sin paginar.
             uncertain=unresolved_attempts(BASE/'entrada/migracion_anterior/estado/intentos.jsonl',
                                           BASE/'estado/intentos.jsonl')
             config=json.loads((BASE/'configuracion_zeta.json').read_text(encoding='utf-8'))
@@ -510,14 +552,21 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
             if save and not config.get('carga_lote',{}).get('habilitada'):raise ValueError('Carga del lote deshabilitada en configuración.')
             report.update(total=len(invoices),sha256Cerecito=input_hash)
             with sync_playwright() as pw:
+                stage('Conectando con Chrome…')
                 browser=connect_chrome(pw,config);page=choose_page(browser,config)
+                page.set_default_timeout(15000)
+                page.set_default_navigation_timeout(30000)
                 from zeta_session import prepare_session
-                prepare_session(page,config)
+                stage('Abriendo la empresa en Zeta…')
+                session_proof=prepare_session(page,config)
                 wait_path(page,'/z.gestion.comprobantes.compras')
-                control=refresh_list(page,'01/01/26',date.today().strftime('%d/%m/%y'),control_value('numero'))
-                if not any(r['number']==control_value('numero') and control_value('nombre') in r['text'] for r in control['filas']):raise ValueError('El buscador no pasa el control positivo; no se demuestra ausencia.')
-                report['control_positivo']=control
-                report['empresa_verificada']=verify_company(page,control)
+                if not isinstance(session_proof,dict) or session_proof.get('rut')!=config.get('empresa_rut'):
+                    raise ValueError('La empresa elegida no coincide con la configuración del lote.')
+                report['empresa_verificada']={**session_proof,'id':company_id(page),'fecha':stamp()}
+                stage('Preparando la descarga del Excel de Zeta…')
+                snapshot=download_batch_index(page,invoices,cancelled,progress=stage)
+                report['indice_zeta']={k:v for k,v in snapshot.items() if k!='filas_por_numero'}
+                stage('Excel listo. Comprobando las facturas del lote…')
                 for number,invoice in enumerate(invoices,1):
                     if cancelled and cancelled():
                         report['cancelado']=True
@@ -530,6 +579,10 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
                     try:
                         if key in repeated:
                             item.update(estado='BLOQUEADO_IDENTIDAD',motivo='Identidad repetida en el JSON.');continue
+                        if date.fromisoformat(invoice['cfe']['fecha'])<search_window()[0]:
+                            item.update(estado='FUERA_PERIODO_BUSQUEDA',motivo='Anterior al período habilitado: se omite sin buscar ni cargar.');continue
+                        if date.fromisoformat(invoice['cfe']['fecha'])>search_window()[1]:
+                            item.update(estado='BLOQUEADO_FECHA',motivo='Fecha futura: no se demuestra ausencia en el Excel actual.');continue
                         raw=str(invoice['cfe']['numero'])
                         if not raw.isdigit() or int(raw)==0:
                             item.update(estado='BLOQUEADO_IDENTIDAD',motivo='Número fiscal ausente, cero o inválido.');continue
@@ -545,7 +598,19 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
                         pending_state=incomplete_operation(key)
                         pending_id=(pending_state or {}).get('docid','')
                         can_resume=bool(save and pending_id and not pending_state.get('lineas_confirmadas'))
-                        absent,proof=absence(page,invoice,target_docid=pending_id,scan_all=can_resume)
+                        if not pending_state and key not in uncertain:
+                            matches=batch_index_matches(invoice,snapshot)
+                            if matches:
+                                item['coincidencias_excel']=[dict(row,coincidencia=status,motivo=reason) for row,status,reason in matches]
+                                item.update(estado='RESULTADOS_EN_ZETA_NO_CARGAR' if all(status=='seguro' for _,status,_ in matches) else 'BLOQUEADO_HISTORICO',
+                                            motivo='El Excel actualizado de Zeta contiene una coincidencia. Revisá el comprobante antes de cargarlo.')
+                                continue
+                            absent,proof=True,[{'fuente':'excel_zeta_actualizado','archivo':snapshot['archivo'],
+                                               'sha256':snapshot['sha256'],'desde':snapshot['desde'],'hasta':snapshot['hasta'],
+                                               'numero':invoice['cfe']['numero'],'filas':[],'consulta_completa':True}]
+                        else:
+                            # Intentos interrumpidos: consulta limitada a la primera página.
+                            absent,proof=absence(page,invoice,target_docid=pending_id,scan_all=can_resume)
                         item['consultas_zeta']=proof
                         if not absent:
                             exact=[r for p in proof for r in p['filas'] if r['number']==str(invoice['cfe']['numero']) and r['series']==invoice['cfe']['serie'] and r['supplier']==invoice['proveedor'].get('codigoZeta')]
@@ -577,7 +642,7 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
                             if not exact:item['motivo']='La búsqueda devuelve registros que no identifican unívocamente este emisor, serie y número; revisar antes de cargar.'
                             continue
                         if duplicates_only:
-                            item.update(estado='AUSENTE_VERIFICADO',motivo='No existe en la búsqueda completa de la empresa verificada. Continuá con la revisión.')
+                            item.update(estado='AUSENTE_VERIFICADO',motivo='Sin coincidencias en el Excel actualizado de Zeta. Continuá con la revisión.')
                             continue
                         if key in uncertain or pending_state:
                             item['recuperacion_intento']=reconcile_absent_attempt(
@@ -599,9 +664,9 @@ def run(save=False,interactive=False,payload=None,progress=None,cancelled=None,d
                             item.update(estado='BLOQUEADO_INCIERTO',motivo='Estado persistido con guardado iniciado.');continue
                         state={'clave':key,'sha256XML':plan['sha256XML'],'sha256CFE':source.get('sha256CFE'),'estado':'PREPARANDO','guardado_iniciado':False,'guardado_real':False,'lineas_confirmadas':[],'lineas_ignoradas':plan.get('lineasIgnoradas',[]),'plan':plan,'inicio':stamp()}
                         try:
-                            # La ausencia se consulta de nuevo justo antes de abrir el alta.
-                            absent,proof=absence(page,prepared)
-                            if not absent:raise ValueError('El comprobante apareció antes del guardado.')
+                            # Reusar el Excel del lote; no repetir la búsqueda por páginas.
+                            if batch_index_matches(prepared,snapshot):
+                                raise ValueError('El Excel del lote contiene una coincidencia para este comprobante.')
                             if any(checksum(Path(path))!=digest for path,digest in fingerprints.items()):raise ValueError('Una entrada cambió durante el lote; no se guarda con datos mezclados.')
                             save_operation_state(state_path,state)
                             if interactive:

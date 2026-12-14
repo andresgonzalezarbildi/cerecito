@@ -97,6 +97,43 @@ class Handler(SimpleHTTPRequestHandler):
                 result=store.import_documents(data['filename'],base64.b64decode(data['content'],validate=True))
                 if any(i['can_precheck'] for i in store.invoices()):
                     result['job']=jobs.start(secrets.token_urlsafe(20),precheck=True)
+            elif path.startswith('/api/cash/'):
+                from cash_movements import approve_bank_fee, approve_plan, defer_movement, import_movements, marked_workbook, review_movements, save_review
+                from cash_execution import execute_approved, execution_events
+                from process_locks import process_lock
+                action=path.removeprefix('/api/cash/')
+                if action=='list':
+                    result=review_movements(store)
+                    entries=store.catalog()
+                    result['suppliers']=[row for row in entries if row['kind']=='supplier']
+                    result['concepts']=[row for row in entries if row['kind']=='concept']
+                    result['execution']=execution_events(store,store.company())
+                elif action=='import':
+                    with process_lock(store.directory/'estado/bot.lock'):
+                        result=import_movements(store,data['filename'],base64.b64decode(data['content'],validate=True))
+                elif action=='download':
+                    from urllib.parse import quote
+                    filename, body=marked_workbook(store)
+                    self.send_response(200)
+                    self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                    self.send_header('Content-Disposition',"attachment; filename*=UTF-8''"+quote(filename,safe=''))
+                    self.send_header('Content-Length',str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                elif action=='execute':
+                    result=execute_approved(store,data['ids'])
+                elif action=='audit':
+                    from cash_audit import audit_cash
+                    result=audit_cash(store)
+                elif action in {'review','approve','defer','approve-fee'}:
+                    with process_lock(store.directory/'estado/bot.lock'):
+                        if action=='review':result=save_review(store,data)
+                        elif action=='approve':result=approve_plan(store,data)
+                        elif action=='defer':result=defer_movement(store,data['id'],bool(data['skipped']))
+                        else:result=approve_bank_fee(store,data['id'])
+                else:
+                    self.reply({'error':'Acción desconocida.'},404);return
             elif path=='/api/catalog/preview':result={'rows':store.preview_catalog(data['filename'],base64.b64decode(data['content'],validate=True),data.get('kind'))}
             elif path=='/api/catalog/import':result={'count':store.import_catalog(data['rows'])}
             elif path=='/api/history':store.import_history(base64.b64decode(data['content'],validate=True))

@@ -15,13 +15,14 @@ def company_row(rows, rut):
     return matches[0]['id']
 
 
-def prepare_session(page, config):
+def prepare_session(page, config, *, reuse_current=False):
     """Solo navegación y un intento de login; nunca reintenta un guardado."""
     rut = str(config.get('empresa_rut', ''))
     if not re.fullmatch(r'\d{12}', rut):
         raise ValueError('Falta el RUT de la empresa para abrir Zeta.')
     page.bring_to_front()
-    page.goto(ORIGIN + '/z.usuarios.seleccionarempresa', wait_until='load')
+    if not reuse_current:
+        page.goto(ORIGIN + '/z.usuarios.seleccionarempresa', wait_until='load')
     deadline = time.monotonic() + 75
     submitted = selected = False
     while time.monotonic() < deadline:
@@ -30,14 +31,21 @@ def prepare_session(page, config):
             raise ValueError('El acceso salió del sitio esperado de Zeta.')
         path = url.path.lower()
         if path == PURCHASES:
-            return
+            if not selected:
+                field=page.locator('#vEMPRUT')
+                if field.count()!=1 or re.sub(r'\D','',field.input_value())!=rut:
+                    raise ValueError('Zeta abrió Compras sin confirmar la empresa elegida. Volvé al selector de empresas y reintentá.')
+            return {'rut':rut,'seleccionada':selected,'origen':'selector_empresas'}
         if path == '/z.info.inicio':
             if submitted:
                 raise ValueError('Zeta no aceptó el acceso automático. Revisá el aviso en Chrome; no se repite la contraseña.')
-            page.locator('#vUSULIBRAEMAIL').click()
-            page.keyboard.press('Escape')
+            filled = """() => Boolean(document.querySelector('#vUSULIBRAEMAIL')?.value &&
+                document.querySelector('#vSIMPLEPASSWORD')?.value)"""
+            if not page.evaluate(filled):
+                page.locator('#vUSULIBRAEMAIL').click()
+                page.keyboard.press('Escape')
             try:
-                page.wait_for_function("() => Boolean(document.querySelector('#vUSULIBRAEMAIL')?.value && document.querySelector('#vSIMPLEPASSWORD')?.value)", timeout=8000)
+                page.wait_for_function(filled, timeout=8000)
             except PlaywrightTimeout:
                 raise ValueError('Chrome está abierto, pero no completó el acceso guardado. Elegí la contraseña guardada en el perfil del bot y volvé a buscar.') from None
             page.locator('#BTNENTER').click()

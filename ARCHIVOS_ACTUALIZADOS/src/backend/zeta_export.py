@@ -2,13 +2,15 @@
 from datetime import date, datetime
 from pathlib import Path
 import time
+from search_scope import search_window, limit_search_period
 
 
 def period(invoices, today=None):
     dates = [date.fromisoformat(i['source']['fecha']) for i in invoices]
     if not dates:
         raise ValueError('Importá primero un ZIP con comprobantes.')
-    return min(dates).isoformat(), max(today or date.today(), max(dates)).isoformat()
+    floor,end=search_window(max(today or date.today(),max(dates)))
+    return max(min(dates),floor).isoformat(),end.isoformat()
 
 
 def download_excel(page, directory, cancelled, timeout=45, progress=None):
@@ -18,6 +20,7 @@ def download_excel(page, directory, cancelled, timeout=45, progress=None):
     previous = set(directory.iterdir())
     # Reutilizar la conexión activa de Playwright: abrir otro WebSocket puede
     # pedir una segunda autorización de Chrome y dejar el trabajo esperando.
+    if progress:progress('Preparando el control de descargas de Chrome…')
     session = page.context.browser.new_browser_cdp_session()
     downloads = set()
     session.on('Browser.downloadWillBegin', lambda event: downloads.add(event['guid']))
@@ -60,20 +63,15 @@ def download_excel(page, directory, cancelled, timeout=45, progress=None):
 
 
 def apply_export_filters(page, start, end):
-    """Aplicar el rango una sola vez; Excel exporta la consulta sin paginarla."""
-    from urllib.parse import urlsplit
+    """Preparar los filtros del evento Excel, sin REFRESH ni espera de GeneXus."""
     from zeta_compras import set_control
-    from zeta_ui_runtime import wait_value
+    start,end=limit_search_period(start,end)
     fields = [('#vDOCFECHA1', start), ('#vDOCFECHA1_TO', end), ('#vFILTERFULLTEXT', '')]
     for selector, value in fields:
         set_control(page, selector, value)
-    with page.expect_response(lambda response:
-            urlsplit(response.url).path == '/z.gestion.comprobantes.compras'
-            and response.request.method == 'POST', timeout=60000) as response:
-        page.evaluate("gx.O.executeServerEvent('REFRESH', true, null, false, false)")
-    response.value.finished()
-    wait_value(lambda: page.evaluate('!gx.evt.processing && !gx.spa.isNavigating()'),
-               bool, 'Zeta sigue aplicando las fechas para exportar.')
+    # set_control sincroniza cada valor con el modelo de GeneXus. El clic
+    # nativo en Excel envía esos filtros al servidor; no ejecutar un REFRESH
+    # adicional ni esperar gx.evt.processing, que puede no ser un booleano.
     if any(page.locator(selector).input_value() != value for selector, value in fields):
         raise ValueError('Zeta cambió las fechas de exportación o el filtro de búsqueda.')
 

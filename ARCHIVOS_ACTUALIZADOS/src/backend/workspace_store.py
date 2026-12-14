@@ -10,9 +10,11 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from search_scope import search_window
 from xml_source import (read_zip_documents, read_xml_documents, preview_net_lines, non_monetary_line_indices,
                         rounding_line_indices, valid_credit_note_reference, can_ignore_line, tax_breakdown,
-                        validate_zeta_vat_choice, payable_rounding, zero_line_indices, is_zero_collection, VAT_LABELS)
+                        validate_zeta_vat_choice, payable_rounding, zero_line_indices, is_zero_collection, VAT_LABELS,
+                        apply_tax_treatments, validate_tax_treatments, KNOWN_INDICATORS)
 
 
 FINESA_RUT = '216450470015'
@@ -312,14 +314,18 @@ class Store:
                     previous = json.loads(existing['source'])
                     if previous['sha256CFE'] != source['sha256CFE']:
                         raise ValueError('XML diferente con la misma identidad fiscal: ' + source['clave'])
-                    extra_totals={k:source['totales'][k] for k in ('suspenso','impuestoPercibido','pagar')
+                    extra_totals={k:source['totales'][k] for k in ('suspenso','impuestoPercibido','pagar','retenido','noFacturable')
                                   if k in source['totales'] and k not in previous['totales']}
                     if ('dirRecep' not in previous or extra_totals or previous.get('ajustesGlobales')!=source['ajustesGlobales']
-                            or previous.get('referencias')!=source['referencias']):
+                            or previous.get('referencias')!=source['referencias']
+                            or previous.get('descuentosRecargosGlobales')!=source.get('descuentosRecargosGlobales')
+                            or previous.get('retencionesPercepciones')!=source.get('retencionesPercepciones')):
                         previous.setdefault('dirRecep',source['dirRecep'])
                         previous['totales'].update(extra_totals)
                         previous['ajustesGlobales']=source['ajustesGlobales']
                         previous['referencias']=source['referencias']
+                        previous['descuentosRecargosGlobales']=source.get('descuentosRecargosGlobales',[])
+                        previous['retencionesPercepciones']=source.get('retencionesPercepciones',[])
                         db.execute('UPDATE invoices SET source=? WHERE company=? AND key=?',
                                    (json.dumps(previous), company, source['clave']))
                 else:
@@ -357,7 +363,7 @@ class Store:
                 raise ValueError('Comprobante inexistente.')
             if db.execute("SELECT 1 FROM jobs WHERE company=? AND status IN ('queued','running','cancelling')", (company,)).fetchone():
                 raise ValueError('Esperá a que termine el trabajo antes de cambiar decisiones.')
-            allowed = {'mode', 'supplier', 'center', 'payment', 'lines', 'skip', 'reviewed', 'destinationKind', 'skipSupplier', 'groupByVat', 'roundingDestination', 'roundingMode'}
+            allowed = {'mode', 'supplier', 'center', 'payment', 'lines', 'skip', 'reviewed', 'destinationKind', 'skipSupplier', 'groupByVat', 'roundingDestination', 'roundingMode', 'vatTreatments'}
             if set(patch) - allowed:
                 raise ValueError('Campo de decisión desconocido.')
             if 'groupByVat' in patch and type(patch['groupByVat']) is not bool:
@@ -372,6 +378,27 @@ class Store:
                     raise ValueError('Elegí el destino del redondeo desde el catálogo.')
             decision = json.loads(row['decision'])
             source=json.loads(row['source'])
+            setting='vat_treatments:'+company
+            stored=db.execute('SELECT value FROM settings WHERE key=?',(setting,)).fetchone()
+            treatments=json.loads(stored['value']) if stored else {}
+            if 'vatTreatments' in patch:
+                changes=patch['vatTreatments']
+                if not isinstance(changes,dict):raise ValueError('Tratamientos de IVA inválidos.')
+                for indicator,rate in changes.items():
+                    validate_tax_treatments({indicator:'1' if rate=='' else rate})
+                    if rate=='':treatments.pop(indicator,None)
+                    else:treatments[indicator]=rate
+                db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(setting,json.dumps(treatments)))
+                patch=dict(patch);patch.pop('vatTreatments')
+                decision['reviewed']=False
+            source=apply_tax_treatments(source,treatments)
+            if 'roundingDestination' in patch and Decimal(source['totales'].get('retenido','0'))!=0:
+                setting='payable_destinations:'+company
+                stored=db.execute('SELECT value FROM settings WHERE key=?',(setting,)).fetchone()
+                destinations=json.loads(stored['value']) if stored else {}
+                if patch['roundingDestination'] is None:destinations.pop(source['rut'],None)
+                else:destinations[source['rut']]=dict(patch['roundingDestination'])
+                db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(setting,json.dumps(destinations)))
             if 'skipSupplier' in patch:
                 setting='excluded_suppliers:'+company
                 excluded=self.settings().get(setting,{})
@@ -430,7 +457,7 @@ class Store:
                         except ValueError:continue  # Mostrar el error fiscal, sin aprenderlo.
                         learned.append((company,source['rut'],raw['descripcion'].casefold().strip(),raw['indicadorIVA'],json.dumps({'kind':target['kind'],'code':target['code']})))
             if learn_lines:
-                source=json.loads(row['source'])
+                source=apply_tax_treatments(json.loads(row['source']),treatments)
                 catalog=self.catalog()
                 # Solo aprende elecciones explícitas, no otros renglones completados en bloque.
                 for index,choice in manual_choices.items():
@@ -478,13 +505,14 @@ class Store:
         self.assert_idle()
         invoice = next(i for i in self.invoices() if i['key'] == key)
         line = invoice['source']['lineas'][index]
+        vat=invoice.get('tax_treatments',{}).get(line['indicadorIVA'],line['indicadorIVA'])
         choice = invoice['decision'].get('lines', {}).get(str(index))
         if not choice or choice.get('ignore'):
             raise ValueError('Elegí primero un destino del catálogo.')
         if not any(c['kind'] == choice.get('kind') and c['code'] == choice.get('code') for c in self.catalog()):
             raise ValueError('Destino ausente del catálogo.')
         with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO rules VALUES(?,?,?,?,?)', (self.company(), invoice['source']['rut'], line['descripcion'].casefold().strip(), line['indicadorIVA'], json.dumps(choice)))
+            db.execute('INSERT OR REPLACE INTO rules VALUES(?,?,?,?,?)', (self.company(), invoice['source']['rut'], line['descripcion'].casefold().strip(), vat, json.dumps(choice)))
 
     def sectors(self):
         return self._sector_profiles(self.catalog(), self.settings().get('sectors:'+self.company(),{}))
@@ -570,6 +598,9 @@ class Store:
             if record['key'] not in keys:
                 continue
             source, decision = json.loads(record['source']), json.loads(record['decision'])
+            original_source=source
+            tax_treatments=settings.get('vat_treatments:'+company,{})
+            source=apply_tax_treatments(source,tax_treatments)
             # La revisión nueva exige volver a comprobar duplicados, pero no descarta
             # decisiones y correlaciones aprendidas localmente.
             rules_for_invoice=rules
@@ -627,14 +658,15 @@ class Store:
             included_rounding={index for index in rounding_line_indices(source,tolerance)
                                if decision.get('lines',{}).get(str(index),{}).get('ignore') is False}
             auto_rounding_indices=set(rounding_line_indices(source,tolerance))-manual_ignored-included_rounding
-            grouped=decision.get('groupByVat',True) is True
+            payable_adjustment=payable_rounding(source,set(rounding_line_indices(source,tolerance)),tolerance)
+            grouped=decision.get('groupByVat',True) is True or bool(source.get('ajustesGlobales')) or Decimal(source['totales'].get('retenido','0'))!=0 or bool(payable_adjustment and payable_adjustment.get('obligatorio'))
             group_choices=grouped_destinations(source,decision,catalog,rules_for_invoice,legacy_for_invoice,sector_mapping,excluded|auto_rounding_indices) if grouped else {}
             supported={'1','2','3','6','7'}
             if grouped:supported.update({'11','12'})
             special_indicators={raw['indicadorIVA'] for index,raw in enumerate(source['lineas'])
                                 if index not in excluded and raw['indicadorIVA'] not in supported}
-            rounding_adjustment=payable_rounding(source,set(rounding_line_indices(source,tolerance)),tolerance) if grouped else None
-            rounding_mode=decision.get('roundingMode','load' if decision.get('roundingDestination') else 'ignore')
+            rounding_adjustment=payable_adjustment if grouped else None
+            rounding_mode='load' if source.get('ajustesGlobales') or (rounding_adjustment and rounding_adjustment.get('obligatorio')) else decision.get('roundingMode','load' if decision.get('roundingDestination') else 'ignore')
             for index, raw in enumerate(source['lineas']):
                 if index in manual_ignored:
                     proposals.append({'index':index,'options':[],'rule':None,
@@ -718,13 +750,21 @@ class Store:
             if center and not any(c['kind'] == 'center' and c['code'] == center for c in catalog):
                 reasons.append('El centro elegido no está en el catálogo.')
             payload = {'clave': source['clave'], 'cfe': dict(source['totales'], **{k: source[k] for k in ('tipo','serie','numero','fecha','moneda')}), 'referencias': source.get('referencias', []), 'tipoOperacion':'nota_credito_compra' if is_credit_note else 'compra', 'proveedor': {'rut': source['rut'], 'nombre': source['nombre'], 'codigoZeta': provider['code'] if provider else ''}, 'lineas': lines, 'lineasIgnoradas': sorted(manual_ignored | auto_ignored), 'zeta': {'comprobante': form, 'centroCosto': center, 'formaPago':payment['code'] if mode=='cash' and payment else '', 'formaPagoNombre':payment['name'] if mode=='cash' and payment else ''}, 'completo': True, 'estado': 'reviewed' if decision.get('reviewed') else 'auto'}
+            payload['tratamientosIVA']=dict(tax_treatments)
             if generic_override:payload['proveedor']['generico']=True
             if manual_supplier:payload['proveedor']['seleccionManual']=True
             if grouped:payload['agruparPorIVA']=True
             rounding_destination=decision.get('roundingDestination')
+            if rounding_adjustment and rounding_adjustment.get('tipo')=='percepcion_retencion' and not rounding_destination:
+                saved=settings.get('payable_destinations:'+company,{}).get(source['rut'])
+                if saved and saved.get('kind') in kinds and any(c['kind']==saved.get('kind') and c['code']==saved.get('code') for c in catalog):rounding_destination=saved
             if rounding_adjustment and not rounding_destination and len(kinds)==1:
-                candidates=[c for c in catalog if c['kind'] in kinds and re.search(r'\bredondeo\b',c['name'],re.I)]
+                pattern=(r'percep|retenci' if rounding_adjustment.get('tipo')=='percepcion_retencion' else r'diferencia.*pagar|ajuste.*pagar' if rounding_adjustment.get('tipo')=='diferencia_importe_pagar' else r'\bredondeo\b')
+                candidates=[c for c in catalog if c['kind'] in kinds and re.search(pattern,c['name'],re.I)]
                 if len(candidates)==1:rounding_destination={'kind':candidates[0]['kind'],'code':candidates[0]['code']}
+            if rounding_adjustment and not rounding_destination and (source.get('ajustesGlobales') or rounding_adjustment.get('obligatorio')) and lines:
+                default_line=next((line for line in lines if line['indicadorIVA']=='1'),lines[0]) if rounding_adjustment.get('tipo')=='diferencia_importe_pagar' else lines[0]
+                rounding_destination={'kind':default_line['tipoDestino'],'code':default_line['codigoZeta']}
             if rounding_adjustment and rounding_mode=='load':
                 payload['cargarRedondeo']=True
             if rounding_adjustment and rounding_mode=='load' and rounding_destination:
@@ -770,9 +810,9 @@ class Store:
                     state='needs_review'
                     reasons=['Agrupá por IVA para elegir el destino de '+', '.join(VAT_LABELS[code] for code in sorted(special_indicators))+'.']
                 else:
-                    state='manual'
-                    reasons=['El XML contiene '+', '.join(VAT_LABELS.get(code,'indicador fiscal '+code) for code in sorted(special_indicators))+
-                             '. Cerecito todavía no tiene un cálculo de carga para este tratamiento. La agrupación muestra su desglose para completarlo en Zeta.']
+                    state='needs_review'
+                    reasons=['Elegí IVA 0%, 10% o 22% para '+', '.join(VAT_LABELS.get(code,'indicador fiscal '+code) for code in sorted(special_indicators))+
+                             '. Se recuerda para esta empresa y se comprueba contra los totales del XML.']
             elif not lines and state not in {'existing','loaded'} and all(raw['indicadorIVA']=='5' and Decimal(str(raw['monto']))==0 for raw in source['lineas']):
                 state='manual'
                 reasons=['Comprobante compuesto solo por entregas gratuitas de importe cero. Revisar en Zeta sin inventar una compra con importe.']
@@ -783,7 +823,7 @@ class Store:
                 reasons=['El documento solo contiene líneas sin carga monetaria o redondeos; no se crea una factura vacía.']
             if source['tipo'] in {'181','182','183'}:
                 state, reasons = 'non_invoice', []
-            elif state not in {'existing','loaded'} and (source['tipo'] not in {'111','112'} or source.get('ajustesGlobales')):
+            elif state not in {'existing','loaded'} and source['tipo'] not in {'111','112'}:
                 state='manual'
                 kind={'112':'Nota de crédito','113':'Nota de débito'}.get(source['tipo'],'Comprobante tipo '+source['tipo'])
                 reasons=[('La factura contiene descuentos o recargos globales.' if source.get('ajustesGlobales') else kind+'.')+' Completar en Zeta: este caso todavía no tiene carga automática. No bloquea las otras facturas.']
@@ -796,11 +836,15 @@ class Store:
             auto_collection=is_zero_collection(source) and state not in {'existing','loaded'}
             if auto_collection:
                 state, reasons = 'skipped', ['Cobranza sin importe fiscal: salteada automáticamente.']
+            if state not in {'existing','loaded'} and source['fecha']<search_window()[0].isoformat():
+                state,reasons='skipped',['Fuera del período habilitado: se omite sin buscar ni cargar. Inicio mínimo: 01/06/2026.']
             if state not in {'existing','loaded'} and (decision.get('skip') or source['rut'] in settings.get('excluded_suppliers:'+company,{})):
                 state, reasons = 'skipped', []
             can_precheck=state not in {'skipped','non_invoice','loaded'} and (
                 state!='manual' or (source['tipo'] in {'111','112'} and provider is not None))
             result.append({'key': record['key'], 'source': source, 'decision': decision, 'proposals': proposals, 'mode': mode, 'modeLocked':mode_locked, 'modePending':mode_pending, 'paymentCode':payment['code'] if mode=='cash' and payment else '', 'paymentDefault':mode=='cash' and not decision.get('payment'), 'form': form, 'state': state, 'can_precheck':can_precheck, 'reasons': reasons, 'supplier_confirmation_required':supplier_confirmation_required, 'supplier_confirmation_proof':supplier_proof if supplier_confirmation_required else None, 'finesa':is_finesa, 'suggested_center':center if 'center' not in decision else '', 'auto_ignored_lines':sorted(auto_ignored), 'auto_collection':auto_collection, 'auto_rounding_lines':sorted(auto_rounding_indices),'rounding_adjustment':rounding_adjustment,'rounding_mode':rounding_mode,'rounding_destination':rounding_destination, 'non_monetary_lines':sorted(non_monetary), 'tax_groups':tax_breakdown(source,excluded|auto_rounding_indices),'payload': payload, 'plan': plan,'duplicate_state':duplicate_state,'last_result':last})
+            result[-1]['source']=original_source
+            result[-1]['tax_treatments']=dict(tax_treatments)
             with self.connect() as db:
                 for proposal in proposals:
                     db.execute('INSERT OR REPLACE INTO proposals VALUES(?,?,?,?)',(company,record['key'],proposal['index'],json.dumps(dict(proposal,generated=now()))))

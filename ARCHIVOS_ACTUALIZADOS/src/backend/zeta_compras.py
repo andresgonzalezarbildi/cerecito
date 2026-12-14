@@ -14,7 +14,7 @@ from chrome_connection import connect_chrome, choose_page
 from xml_source import read_zip, preview_net_lines, VAT_RATES
 from zeta_bot import exclusive_lock, save_state, stamp, append_ledger, unresolved_attempts
 from zeta_ui_runtime import wait_value, wait_path, click_readonly, select_article, open_prompt, prompt_frame,select_prompt_result
-from search_scope import invoice_search_period
+from search_scope import invoice_search_period, search_period, limit_search_period
 
 LIST = 'https://www.zetasoftware.com/z.gestion.comprobantes.compras'
 
@@ -129,6 +129,7 @@ def set_control(page, selector, value):
 
 def refresh_list(page, start, end, number, *, require_complete=True, stop_when=None):
     import re
+    start,end=limit_search_period(start,end)
     pagination=page.locator('#GRIDPAGINATIONBARContainer_DVPaginationBar')
     current=re.search(r'(\d+)\s+de\s+(\d+)',pagination.inner_text())
     if current and int(current[1])>1:
@@ -168,7 +169,7 @@ def refresh_list(page, start, end, number, *, require_complete=True, stop_when=N
     total_pages=int(match[2])
     def presence_found():
         return stop_when is not None and any(stop_when(row) for row in rows)
-    if presence_found():
+    if presence_found() or not require_complete:
         return {'fecha':stamp(),'desde':start,'hasta':end,'numero':number,'filas':rows,'consulta_completa':total_pages==1,'paginas':total_pages}
     seen={r.get('docid') for r in rows if r.get('docid')}
     for number_page in range(2,total_pages+1):
@@ -195,12 +196,14 @@ def check_duplicates(page, invoice, positive_proof=None):
     start,end=invoice_search_period(invoice['cfe']['fecha'],today=today)
     page.goto(LIST, wait_until='load'); wait_path(page, '/z.gestion.comprobantes.compras')
     # Control positivo de la misma empresa, observado en la lista y el Excel.
-    control=refresh_list(page,'01/01/26',today.strftime('%d/%m/%y'),control_value('numero'))
+    control=refresh_list(page,*search_period(today),control_value('numero'),require_complete=False)
     if not any(r['number']==control_value('numero') and control_value('nombre') in r['text'] for r in control['filas']):
         raise RuntimeError('El control positivo de búsqueda falló; ausencia no demostrada.')
     if positive_proof is not None:
         positive_proof.update(control)
-    result=refresh_list(page,start,end,str(invoice['cfe']['numero']))
+    result=refresh_list(page,start,end,str(invoice['cfe']['numero']),require_complete=False)
+    if not result['consulta_completa']:
+        raise RuntimeError('La búsqueda tiene varias páginas. Usá la revisión por Excel del lote.')
     if result['filas']:
         raise DuplicateSearchError(result)
     return [result]

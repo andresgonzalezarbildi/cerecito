@@ -20,7 +20,8 @@ class Jobs(ComparisonJobs):
         code=run(save=save, payload=payload, progress=progress, cancelled=cancelled,duplicates_only=payload.get('duplicates_only',False))
         if code:
             report=json.loads(REPORT.read_text(encoding='utf-8'))
-            raise ValueError(report.get('motivo','La conexión no permitió completar el lote.'))
+            detail=report.get('motivo','La conexión no permitió completar el lote.')
+            raise ValueError((report.get('paso_actual','Preparando el lote')+': '+detail))
         return code
 
     def list(self):
@@ -75,12 +76,20 @@ class Jobs(ComparisonJobs):
 
     def work(self, job, payload, save, event):
         def update(item):
+            if item.get('fase')=='preparacion':
+                with self.store.connect() as db:
+                    data=json.loads(db.execute('SELECT data FROM jobs WHERE id=?',(job,)).fetchone()['data'])
+                    data['message']=item['mensaje']
+                    data['message_at']=now()
+                    db.execute('UPDATE jobs SET data=? WHERE id=?',(json.dumps(data),job))
+                return
             item=dict(item,**payload.get('identities',{}).get(item['clave'],{}))
             with self.store.connect() as db:
                 row = db.execute('SELECT data FROM jobs WHERE id=?', (job,)).fetchone()
                 data = json.loads(row['data'])
                 data['items'].append(item)
                 data['done'] = len(data['items'])
+                data['message']='Comprobando el lote…' if data.get('precheck') else 'Procesando el lote…'
                 db.execute('INSERT INTO attempts(job,key,data,created) VALUES(?,?,?,?)', (job, item['clave'], json.dumps(item), now()))
                 db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(data), job))
         with self.store.connect() as db:
@@ -89,7 +98,7 @@ class Jobs(ComparisonJobs):
             code = self.runner(payload, save, update, event.is_set)
             status = 'cancelled' if event.is_set() else ('finished' if code == 0 else 'failed')
         except Exception as error:
-            status = 'failed'
+            status = 'cancelled' if event.is_set() else 'failed'
             with self.store.connect() as db:
                 data = json.loads(db.execute('SELECT data FROM jobs WHERE id=?', (job,)).fetchone()['data'])
                 data['error'] = str(error)

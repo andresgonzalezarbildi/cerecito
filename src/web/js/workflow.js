@@ -110,8 +110,9 @@ function zetaVatOptions(selected=''){
 }
 function renderChoices(i,n,query,kind){
   const raw=i.source.lineas[n];
-  const searchable=['1','2','3'].includes(raw.indicadorIVA);
-  const compatible=c=>supportsVat(c,raw.indicadorIVA);
+  const indicator=i.tax_treatments?.[raw.indicadorIVA]||raw.indicadorIVA;
+  const searchable=['1','2','3'].includes(indicator);
+  const compatible=c=>supportsVat(c,indicator);
   const describes=c=>c.name.toLowerCase().includes(raw.descripcion.toLowerCase());
   const matches=state.catalog.filter(c=>c.kind===kind&&(searchable||compatible(c))&&
     (!query||`${c.code} ${c.name} ${(c.synonyms||[]).join(' ')}`.toLowerCase().includes(query.toLowerCase())))
@@ -126,7 +127,9 @@ async function setLine(i,n,choice){
   const controls=Array.from(document.querySelectorAll('#content button,#content select')).filter(e=>!e.disabled);controls.forEach(e=>e.disabled=true);
   await action(async()=>{
     const destination=state.catalog.find(c=>c.kind===choice.kind&&c.code===choice.code);
-    const learn=!!destination&&(!choice.ivaZeta||choice.ivaZeta===i.source.lineas[n].indicadorIVA)&&supportsVat(destination,i.source.lineas[n].indicadorIVA);
+    const original=i.source.lineas[n].indicadorIVA;
+    const indicator=i.tax_treatments?.[original]||original;
+    const learn=!!destination&&(!choice.ivaZeta||choice.ivaZeta===indicator)&&supportsVat(destination,indicator);
     await api('decision',{key:i.key,patch:{lines:{[n]:choice}},learn_lines:learn});
     await refresh();
     if(choice.kind&&choice.code)$('notice').textContent=learn&&!i.finesa?'Elección aprendida para próximas facturas.':'Elección guardada para este comprobante.';
@@ -190,7 +193,8 @@ review=function(){
   const active=check&&['queued','running','cancelling'].includes(check.status);
   const manualFocus=state.invoices.some(i=>i.key===focusKey&&i.state==='manual');
   if(!manualFocus&&(active||(candidates.length&&!check&&allowUnverifiedBatch!==batch))){
-    $('content').innerHTML=`<section class="card" id="precheckProgress"><h2>Primero buscamos las facturas en Zeta</h2><p>Las que ya existen se apartan de la revisión. Esta consulta no guarda comprobantes.</p><progress max="${check?.data.total||1}" value="${check?.data.done||0}"></progress><p>${check?.data.done||0} de ${check?.data.total||candidates.length} comprobadas</p></section>`;
+    $('content').innerHTML=`<section class="card" id="precheckProgress"><h2>Primero buscamos las facturas en Zeta</h2><p>Las que ya existen se apartan de la revisión. Esta consulta no guarda comprobantes.</p><p role="status">${esc(check?.data.message||'Preparando la conexión con Zeta…')}</p><progress max="${check?.data.total||1}" value="${check?.data.done||0}"></progress><p>${check?.data.done||0} de ${check?.data.total||candidates.length} comprobadas</p>${check?`<button id="cancelPrecheck" ${check.status==='cancelling'?'disabled':''}>${check.status==='cancelling'?'Cancelando…':'Cancelar búsqueda'}</button>`:''}</section>`;
+    if($('cancelPrecheck'))$('cancelPrecheck').onclick=()=>action(async()=>{await api('jobs/cancel',{id:check.id});await refresh();});
     if(!check)precheck();
     return;
   }
@@ -285,7 +289,7 @@ function results(){
   const filters=[['pending','Pendientes'],['loaded','Cargadas'],['not_loaded','No cargadas'],['review','Revisar en Zeta'],['all','Todas']];
   const jobs=state.jobs.filter(job=>job.data.kind!=='comparison').map(job=>({job,items:(job.data.items||[]).filter(item=>historyMatches(item,latest))}))
     .filter(({job,items})=>items.length||((job.data.error||['failed','interrupted'].includes(job.status)||(job.status==='cancelled'&&job.data.done<job.data.total))&&['pending','all'].includes(historyFilter)));
-  $('content').innerHTML=(active?`<section class="card job-progress"><p class="eyebrow">EN CURSO</p><h2>${title(active)}</h2><progress max="${active.data.total||1}" value="${active.data.done}"></progress><p>${active.data.done} de ${active.data.total} comprobantes procesados</p><button data-cancel="${esc(active.id)}">Cancelar después de esta factura</button></section>`:'')+
+  $('content').innerHTML=(active?`<section class="card job-progress"><p class="eyebrow">EN CURSO</p><h2>${title(active)}</h2><p role="status">${esc(active.data.message||"Preparando la conexión con Zeta…")}</p><progress max="${active.data.total||1}" value="${active.data.done}"></progress><p>${active.data.done} de ${active.data.total} comprobantes procesados</p><button data-cancel="${esc(active.id)}">Cancelar después de esta factura</button></section>`:'')+
     `<div class="history-filters" role="group" aria-label="Filtrar resultados">${filters.map(([value,label])=>`<button data-history-filter="${value}" aria-pressed="${historyFilter===value}" class="${historyFilter===value?'primary':''}">${label}</button>`).join('')}</div>`+
     (jobs.length?`<section class="history-list">${jobs.map(({job,items})=>{
       const pending=(job.data.items||[]).filter(item=>unresolvedResult(item,latest)).length;

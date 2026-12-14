@@ -1,0 +1,499 @@
+"""Importación y revisión de movimientos de Caja e Itaú."""
+from collections import Counter
+from datetime import date, datetime
+from decimal import Decimal
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+from posixpath import normpath
+import re
+from tempfile import NamedTemporaryFile
+import unicodedata
+from xml.dom import minidom
+from zipfile import ZipFile
+
+from openpyxl import load_workbook
+
+
+GROUPS = {
+    'review': 'Pendiente de revisión',
+    'supplier': 'Pago a proveedor',
+    'income': 'Ingreso',
+    'transfer': 'Traspaso',
+    'other': 'Otro movimiento',
+    'bank_fee': 'Comisión bancaria',
+}
+
+BANK_ACCOUNTS = {'itau $': 'ITAU CC Pesos', 'itau u$s': 'ITAU CC USD'}
+PLAN_TYPES = {'receipt': 'Recibo a proveedor', 'bank': 'Movimiento bancario', 'cash': 'Movimiento de caja'}
+
+
+def preference_concept(value):
+    return folded(re.sub(r'(?i)(?:\bf\s*\d+\b[ /,;-]*)+$', '', str(value or '')))
+
+def folded(value):
+    return ' '.join(''.join(
+        char for char in unicodedata.normalize('NFKD', str(value or '').casefold())
+        if not unicodedata.combining(char)
+    ).split())
+
+
+def money(value):
+    amount = Decimal(str(value or 0))
+    if not amount.is_finite():
+        raise ValueError('Importe inválido.')
+    return amount.quantize(Decimal('0.01'))
+
+
+def classify(category, signed):
+    if category == 'traspaso':
+        return 'transfer'
+    if signed > 0:
+        return 'income'
+    if category in {'rrhh', 'financieros'}:
+        return 'other'
+    return 'review'
+
+
+def is_bank_fee(account, direction, concept):
+    return account in BANK_ACCOUNTS and direction == 'out' and folded(concept) == 'comision'
+
+
+def movement_key(item):
+    balance = item['cells'][4 if item['account'].startswith('caja ') else 3]
+    return (item['account'], item['date'], item['direction'], item['amount'], folded(item['concept']),
+            str(money(balance)) if balance is not None else '')
+
+
+def read_movements(content, filename):
+    workbook = load_workbook(BytesIO(content), read_only=True, data_only=True)
+    occurrences = Counter()
+    movements = []
+    try:
+        for sheet in workbook:
+            account = folded(sheet.title)
+            if account not in {'caja $', 'caja u$s', 'itau $', 'itau u$s'}:
+                continue
+            cash = account.startswith('caja ')
+            columns = ('fecha', 'concepto', 'debe', 'haber', 'saldo') if cash else (
+                'fecha', 'debito', 'credito', 'saldo', 'referencia'
+            )
+            header_found = False
+            for number, cells in enumerate(sheet.iter_rows(), 1):
+                row = tuple(cell.value for cell in cells)
+                if not header_found:
+                    header_found = tuple(map(folded, row[:5])) == columns
+                    continue
+                if not row or row[0] is None:
+                    continue
+                if not isinstance(row[0], (date, datetime)):
+                    raise ValueError(f'Fecha inválida en {sheet.title}, fila {number}.')
+                first, second = money(row[2 if cash else 1]), money(row[3 if cash else 2])
+                if min(first, second) < 0 or (first != 0) == (second != 0):
+                    raise ValueError(f'Entrada y salida ambiguas en {sheet.title}, fila {number}.')
+                signed = first - second if cash else second - first
+                direction = 'in' if signed > 0 else 'out'
+                concept = str(row[1 if cash else 4] or '').strip()
+                category = str(row[5] or '') if len(row) > 5 else ''
+                references = re.findall(r'(?i)\bf\s*(\d+)\b', concept) if cash else []
+                item = {
+                    'filename': filename, 'sheet': sheet.title,
+                    'row': number, 'date': row[0].isoformat()[:10],
+                    'currency': 'USD' if 'u$s' in account else 'UYU',
+                    'account': account, 'concept': concept, 'amount': str(abs(signed)),
+                    'direction': direction, 'category': category,
+                    'group': ('bank_fee' if is_bank_fee(account, direction, concept)
+                              else classify(folded(category), signed)),
+                    'references': references,
+                    'cells': [value.isoformat() if isinstance(value, date) else value for value in row],
+                    'colors': sorted({
+                        cell.fill.fgColor.rgb[-6:] for cell in cells[1:4 if cash else 5]
+                        if cell.value is not None and cell.fill.patternType == 'solid'
+                        and cell.fill.fgColor.type == 'rgb' and cell.fill.fgColor.rgb[-6:] != 'FFFFFF'
+                    }),
+                }
+                key = movement_key(item)
+                occurrences[key] += 1
+                item['id'] = sha256(json.dumps([key, occurrences[key]]).encode()).hexdigest()
+                movements.append(item)
+            if not header_found:
+                raise ValueError(f'No se encontró el encabezado de movimientos en {sheet.title}.')
+    finally:
+        workbook.close()
+    if not movements:
+        raise ValueError('El archivo no contiene movimientos de Caja o Itaú reconocidos.')
+    return movements
+
+
+def import_movements(store, filename, content):
+    company = store.company()
+    movements = read_movements(content, filename)
+    includes_marks = any(item['colors'] for item in movements)
+    inserted = 0
+    digest = sha256(content).hexdigest()
+    directory = store.directory / 'entrada/caja'
+    directory.mkdir(parents=True, exist_ok=True)
+    source = directory / (digest + '.xlsx')
+    if not source.exists():
+        with NamedTemporaryFile(dir=directory, delete=False) as stream:
+            stream.write(content)
+            temporary = Path(stream.name)
+        try:
+            os.replace(temporary, source)
+        finally:
+            temporary.unlink(missing_ok=True)
+    source_rows = []
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        existing = {}
+        for row in db.execute('SELECT original FROM cash_movements WHERE company=? ORDER BY rowid', (company,)):
+            original = json.loads(row['original'])
+            if original.get('fee_group'):
+                continue
+            existing.setdefault(movement_key(original), []).append(original)
+        occurrences = Counter()
+        for item in movements:
+            key = movement_key(item)
+            matches = existing.get(key, [])
+            index = occurrences[key]
+            occurrences[key] += 1
+            if index < len(matches):
+                original = matches[index]
+                source_rows.append([original['id'], item['sheet'], item['row']])
+                if includes_marks and original.get('colors') != item['colors']:
+                    original['colors'] = item['colors']
+                    db.execute('UPDATE cash_movements SET original=? WHERE company=? AND movement_id=?',
+                               (json.dumps(original, ensure_ascii=False), company, original['id']))
+                continue
+            source_rows.append([item['id'], item['sheet'], item['row']])
+            payload = json.dumps(item, ensure_ascii=False)
+            added = db.execute(
+                'INSERT OR IGNORE INTO cash_movements(company,movement_id,original) VALUES(?,?,?)',
+                (company, item['id'], payload),
+            ).rowcount
+            if added:
+                db.execute(
+                    "INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'import',?)",
+                    (company, item['id'], payload),
+                )
+                inserted += 1
+        metadata = {'filename': Path(filename).name, 'digest': digest, 'rows': source_rows}
+        db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'workbook_import',?)",
+                   (company, digest, json.dumps(metadata, ensure_ascii=False)))
+    return {'inserted': inserted, 'duplicates': len(movements) - inserted}
+
+
+def review_movements(store):
+    company = store.company()
+    catalog_names = {}
+    for row in store.catalog():
+        if row['kind'] == 'supplier':
+            for name in {folded(name) for name in [row['name'], *row.get('synonyms', [])]}:
+                catalog_names.setdefault(name, []).append(row['code'])
+    with store.connect() as db:
+        workbook = db.execute("SELECT 1 FROM cash_events WHERE company=? AND action='workbook_import' LIMIT 1",
+                              (company,)).fetchone()
+        rows = db.execute('SELECT original, review FROM cash_movements WHERE company=? ORDER BY rowid DESC', (company,))
+        suppliers = {
+            (row['account'], row['concept']): row['supplier']
+            for row in db.execute('SELECT * FROM cash_correspondences WHERE company=?', (company,))
+        }
+        preferences = {
+            (row['account'], row['concept']): json.loads(row['preferences'])
+            for row in db.execute('SELECT * FROM cash_plan_preferences WHERE company=?', (company,))
+        }
+        movements = []
+        for row in rows:
+            item = json.loads(row['original'])
+            if is_bank_fee(item['account'], item['direction'], item['concept']):
+                item['group'] = 'bank_fee'
+            item['review'] = json.loads(row['review'])
+            item['suggested_supplier'] = suppliers.get((item['account'], folded(item['concept'])), '')
+            exact_matches = catalog_names.get(preference_concept(item['concept']), [])
+            if not item['suggested_supplier'] and len(exact_matches) == 1:
+                item['suggested_supplier'] = exact_matches[0]
+            item['suggested_plan'] = preferences.get((item['account'], preference_concept(item['concept'])), {})
+            movements.append(item)
+        covered = covered_fee_rows(db, company, movements)
+    return {'movements': movements, 'groups': GROUPS, 'bank_fees': group_bank_fees(movements),
+            'covered_fee_rows': sorted(covered), 'has_workbook': bool(workbook)}
+
+
+def covered_fee_rows(db, company, movements):
+    started = {row[0] for row in db.execute(
+        "SELECT DISTINCT movement_id FROM cash_events WHERE company=? "
+        "AND action IN ('movement_intent','verified','recorded_review')", (company,))}
+    return {source['id'] for item in movements if item['id'] in started
+            for source in item.get('fee_group', [])}
+
+
+def marked_workbook(store):
+    company = store.company()
+    with store.connect() as db:
+        imported = db.execute(
+            "SELECT details FROM cash_events WHERE company=? AND action='workbook_import' ORDER BY rowid DESC LIMIT 1",
+            (company,),
+        ).fetchone()
+        if not imported:
+            raise ValueError('Importá nuevamente el Excel original para descargar una copia marcada.')
+        source = json.loads(imported['details'])
+        events = {row['movement_id']: (row['action'], json.loads(row['details'])) for row in db.execute(
+            "SELECT movement_id,action,details FROM cash_events WHERE company=? "
+            "AND action IN ('verified','recorded_review') ORDER BY rowid", (company,))}
+        loaded = {key for key, (action, details) in events.items() if action == 'verified' and not details.get('existing')}
+        for row in db.execute('SELECT movement_id,original FROM cash_movements WHERE company=?', (company,)):
+            if row['movement_id'] in loaded:
+                loaded.update(ref['id'] for ref in json.loads(row['original']).get('fee_group', []))
+    marks = {}
+    for key, sheet, number in source['rows']:
+        if key in loaded:
+            marks.setdefault(sheet, set()).add(str(number))
+    original = store.directory / 'entrada/caja' / (source['digest'] + '.xlsx')
+    return Path(source['filename']).stem + ' - cargados.xlsx', highlight_workbook(original, marks)
+
+
+def highlight_workbook(original, marks):
+    """Change the cell fill without rewriting values, formulas or other workbook parts."""
+    if not marks:
+        return original.read_bytes()
+    output = BytesIO()
+    with ZipFile(original) as source:
+        def xml(path):
+            return minidom.parseString(source.read(path))
+
+        def elements(node, name):
+            return node.getElementsByTagNameNS('*', name)
+
+        workbook = xml('xl/workbook.xml')
+        links = xml('xl/_rels/workbook.xml.rels')
+        targets = {node.getAttribute('Id'): node.getAttribute('Target')
+                   for node in elements(links, 'Relationship')}
+        styles = xml('xl/styles.xml')
+        fills = elements(styles, 'fills')[0]
+        fill_id = len(elements(fills, 'fill'))
+        namespace = fills.namespaceURI
+        prefix = fills.prefix + ':' if fills.prefix else ''
+        fill = styles.createElementNS(namespace, prefix + 'fill')
+        pattern = styles.createElementNS(namespace, prefix + 'patternFill')
+        pattern.setAttribute('patternType', 'solid')
+        color = styles.createElementNS(namespace, prefix + 'fgColor')
+        color.setAttribute('rgb', 'FF9FC5E8')
+        pattern.appendChild(color)
+        fill.appendChild(pattern)
+        fills.appendChild(fill)
+        fills.setAttribute('count', str(fill_id + 1))
+        formats = elements(styles, 'cellXfs')[0]
+        base_formats = list(elements(formats, 'xf'))
+        cloned = {}
+        replacements = {}
+        for sheet in elements(workbook, 'sheet'):
+            name = sheet.getAttribute('name')
+            if name not in marks:
+                continue
+            relation = sheet.getAttributeNS(
+                'http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id')
+            target = targets[relation]
+            part = target.lstrip('/') if target.startswith('/') else normpath('xl/' + target)
+            worksheet = xml(part)
+            columns = 'BCD' if folded(name).startswith('caja ') else 'BCDE'
+            for row in elements(worksheet, 'row'):
+                number = row.getAttribute('r')
+                if number not in marks[name]:
+                    continue
+                addresses = {column + number for column in columns}
+                for cell in elements(row, 'c'):
+                    if cell.getAttribute('r') not in addresses:
+                        continue
+                    base = int(cell.getAttribute('s') or 0)
+                    if base not in cloned:
+                        style = base_formats[base].cloneNode(deep=True)
+                        style.setAttribute('fillId', str(fill_id))
+                        style.setAttribute('applyFill', '1')
+                        cloned[base] = len(base_formats) + len(cloned)
+                        formats.appendChild(style)
+                    cell.setAttribute('s', str(cloned[base]))
+            replacements[part] = worksheet.toxml(encoding='utf-8')
+        formats.setAttribute('count', str(len(base_formats) + len(cloned)))
+        replacements['xl/styles.xml'] = styles.toxml(encoding='utf-8')
+        with ZipFile(output, 'w') as result:
+            for entry in source.infolist():
+                data = replacements[entry.filename] if entry.filename in replacements else source.read(entry)
+                result.writestr(entry, data)
+    return output.getvalue()
+
+
+def group_bank_fees(movements):
+    groups = {}
+    for item in movements:
+        if item.get('fee_group'):
+            continue
+        group = item.get('review', {}).get('group', item['group'])
+        account = BANK_ACCOUNTS.get(item['account'])
+        if group != 'bank_fee' or not account or item['direction'] != 'out':
+            continue
+        key = (item['date'], item['currency'], account)
+        entry = groups.setdefault(key, {'amount': Decimal('0.00'), 'source_rows': [], 'marked_count': 0})
+        entry['amount'] += Decimal(item['amount'])
+        entry['marked_count'] += bool(item.get('colors'))
+        entry['source_rows'].append({'id': item['id'], 'sheet': item['sheet'], 'row': item['row']})
+    return [
+        {'id': fee_group_id(day, currency, account),
+         'date': day, 'currency': currency, 'account': account, 'amount': str(entry['amount']),
+         'description': 'Comision', 'concept': 'Gastos bancarios', 'source_rows': entry['source_rows'],
+         'marked_count': entry['marked_count']}
+        for (day, currency, account), entry in sorted(groups.items())
+    ]
+
+
+def fee_group_id(day, currency, account):
+    return sha256(json.dumps(['bank_fees', (day, currency, account)]).encode()).hexdigest()
+
+
+def save_review(store, data):
+    company = store.company()
+    movement_id = data['id']
+    group = data['group']
+    supplier = str(data.get('supplier', '')).strip()
+    if group not in GROUPS or (group == 'supplier' and not supplier):
+        raise ValueError('Elegí una clasificación y confirmá el proveedor si corresponde.')
+    if group == 'supplier' and supplier not in {
+        row['code'] for row in store.catalog() if row['kind'] == 'supplier'
+    }:
+        raise ValueError('Elegí un proveedor del catálogo.')
+    payload = json.dumps({'group': group, 'supplier': supplier if group == 'supplier' else ''})
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        assert_review_editable(db, company, movement_id)
+        row = db.execute('SELECT original FROM cash_movements WHERE company=? AND movement_id=?',
+                         (company, movement_id)).fetchone()
+        if row is None:
+            raise ValueError('No se encontró el movimiento.')
+        original = json.loads(row['original'])
+        if group == 'supplier' and original['direction'] != 'out':
+            raise ValueError('Un ingreso no se puede clasificar como pago a proveedor.')
+        if group == 'bank_fee' and (original['direction'] != 'out' or original['account'] not in BANK_ACCOUNTS):
+            raise ValueError('Una comisión bancaria tiene que ser un débito de una cuenta bancaria.')
+        db.execute('UPDATE cash_movements SET review=? WHERE company=? AND movement_id=?',
+                   (payload, company, movement_id))
+        db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'review',?)",
+                   (company, movement_id, payload))
+        if group == 'supplier' and data.get('remember') and original['concept']:
+            db.execute('INSERT OR REPLACE INTO cash_correspondences VALUES(?,?,?,?)',
+                       (company, original['account'], folded(original['concept']), supplier))
+    return {'saved': True}
+
+
+def approve_plan(store, data):
+    company = store.company()
+    operation = data.get('operation', 'receipt')
+    if operation not in PLAN_TYPES:
+        raise ValueError('Elegí un tipo de operación.')
+    supplier = str(data.get('supplier', '')).strip()
+    if operation == 'receipt' and supplier not in {row['code'] for row in store.catalog() if row['kind'] == 'supplier'}:
+        raise ValueError('Elegí un proveedor del catálogo.')
+    if operation != 'receipt':
+        supplier = ''
+    concept_code = str(data.get('concept_code', '')).strip() if operation != 'receipt' else ''
+    if operation != 'receipt' and concept_code not in {
+        row['code'] for row in store.catalog() if row['kind'] == 'concept'
+    }:
+        raise ValueError('Elegí un concepto del catálogo para el egreso.')
+    amount = money(data['amount'])
+    if amount <= 0:
+        raise ValueError('El importe debe ser mayor a cero.')
+    currency, account = data['currency'], data['account']
+    bank = {'UYU': BANK_ACCOUNTS['itau $'], 'USD': BANK_ACCOUNTS['itau u$s']}
+    if currency not in bank or account not in {'Caja Principal', bank[currency]}:
+        raise ValueError('La cuenta debe corresponder a la moneda.')
+    if (operation == 'bank' and account == 'Caja Principal') or (operation == 'cash' and account != 'Caja Principal'):
+        raise ValueError('La cuenta debe corresponder al tipo de operación.')
+    action = PLAN_TYPES[operation]
+    if operation == 'receipt':
+        action = 'Recibo de pago en efectivo' if account == 'Caja Principal' else 'Recibo de pago y débito bancario'
+    plan = {'supplier': supplier, 'amount': str(amount), 'currency': currency, 'account': account,
+            'action': action, 'operation': operation, 'concept_code': concept_code}
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        assert_review_editable(db, company, data['id'])
+        key = (company, data['id'])
+        row = db.execute('SELECT original,review FROM cash_movements WHERE company=? AND movement_id=?', key).fetchone()
+        if row is None:
+            raise ValueError('No se encontró el movimiento.')
+        original = json.loads(row['original'])
+        if operation != 'receipt':
+            description = original['concept'].strip()
+            if not description:
+                raise ValueError('El egreso necesita una descripción en la planilla.')
+            if len(description) > 50:
+                raise ValueError('La descripción supera los 50 caracteres que admite Zeta.')
+            plan['description'] = description
+        review = json.loads(row['review'])
+        group = review.get('group', original['group'])
+        if original['direction'] != 'out' or group in {'income', 'transfer', 'bank_fee'}:
+            raise ValueError('Este movimiento requiere otro circuito.')
+        review.update(group='supplier' if operation == 'receipt' else 'other', supplier=supplier, plan=plan)
+        review.pop('skipped', None)
+        db.execute('UPDATE cash_movements SET review=? WHERE company=? AND movement_id=?',
+                   (json.dumps(review), *key))
+        db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'approve_plan',?)",
+                   (*key, json.dumps(plan)))
+        concept = preference_concept(original['concept'])
+        if data.get('remember', True) and concept:
+            db.execute('INSERT OR REPLACE INTO cash_plan_preferences VALUES(?,?,?,?)',
+                       (company, original['account'], concept, json.dumps({
+                           key: plan[key] for key in ('operation', 'supplier', 'currency', 'account', 'concept_code')
+                       })))
+    return {'plan': plan}
+
+
+def approve_bank_fee(store, movement_id):
+    company = store.company()
+    review = review_movements(store)
+    movement = next((item for item in review['movements'] if item['id'] == movement_id), None)
+    if not movement or movement.get('fee_group') or movement['group'] != 'bank_fee':
+        raise ValueError('No se encontró una comisión individual.')
+    if movement['colors'] or movement_id in review['covered_fee_rows']:
+        raise ValueError('La comisión está marcada en el Excel o pertenece a un grupo ya procesado.')
+    concepts = [row for row in store.catalog()
+                if row['kind'] == 'concept' and folded(row['name']) == 'gastos bancarios']
+    if len(concepts) != 1:
+        raise ValueError('Elegí un único concepto Gastos bancarios en el catálogo de Zeta.')
+    plan = {'supplier': '', 'amount': movement['amount'], 'currency': movement['currency'],
+            'account': BANK_ACCOUNTS[movement['account']], 'operation': 'bank', 'action': 'Comisión bancaria',
+            'concept_code': concepts[0]['code'], 'description': 'Comision', 'individual_fee': True}
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        assert_review_editable(db, company, movement_id)
+        db.execute('UPDATE cash_movements SET review=? WHERE company=? AND movement_id=?',
+                   (json.dumps({'group': 'bank_fee', 'plan': plan}), company, movement_id))
+        db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'approve_plan',?)",
+                   (company, movement_id, json.dumps(plan)))
+    return {'plan': plan}
+
+
+def defer_movement(store, movement_id, skipped):
+    company = store.company()
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        key = (company, movement_id)
+        row = db.execute('SELECT review FROM cash_movements WHERE company=? AND movement_id=?', key).fetchone()
+        if row is None:
+            raise ValueError('No se encontró el movimiento.')
+        review = json.loads(row['review'])
+        review['skipped'] = skipped
+        db.execute('UPDATE cash_movements SET review=? WHERE company=? AND movement_id=?', (json.dumps(review), *key))
+        db.execute('INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,?,?)',
+                   (*key, 'defer' if skipped else 'resume', '{}'))
+    return {'skipped': skipped}
+
+
+def assert_review_editable(db, company, movement_id):
+    event = db.execute(
+        "SELECT 1 FROM cash_events WHERE company=? AND movement_id=? "
+        "AND action IN ('receipt_intent','movement_intent') LIMIT 1",
+        (company, movement_id),
+    ).fetchone()
+    if event:
+        raise ValueError('La carga ya se inició. Revisá o retomá el pago existente.')

@@ -1,0 +1,32 @@
+﻿CERECITO — RECUPERACIÓN DE CAJA Y BANCO + PARCHE DE FACTURAS
+
+Esta actualización ya NO incluye copias completas de los archivos de la
+aplicación. Aplica únicamente cambios puntuales en tres archivos existentes.
+
+Si Caja y Banco desapareció después de la última actualización:
+1. Cerrá Cerecito y su ventana de Chrome. Cerrá cualquier agente que esté
+   modificando su código.
+2. Extraé este ZIP en la carpeta principal, donde está ABRIR_CERECITO.bat.
+3. Ejecutá RECUPERAR_CAJA_BANCO.bat (no el instalador acumulativo anterior).
+4. Respondé S y elegí el respaldo creado inmediatamente antes de que
+   desapareciera Caja y Banco. El instalador anterior guardaba esos respaldos
+   en RESPALDO_ANTES_DE_ACTUALIZAR, con fecha y hora.
+5. Revisá la lista de archivos y confirmá con S. Si no reconoce una
+   modificación local, se detiene sin modificar nada.
+6. Reabrí Cerecito y presioná Ctrl+F5.
+
+Si Caja y Banco ya está presente y solo necesitás aplicar las correcciones
+de facturas, ejecutá ACTUALIZAR_CERECITO.bat. No restaura respaldos.
+
+El recuperador conserva los archivos locales respaldados que no coinciden
+con las versiones acumulativas conocidas. Aplica los cambios de diferencia
+exenta y descuento global negativo únicamente si coinciden sus contextos.
+Crea un respaldo de todo archivo que vaya a modificar. No toca la base
+SQLite, datos, facturas, configuraciones ni archivos de caja y banco nuevos.
+Si no existe un respaldo que corresponda a la versión con Caja y Banco,
+no puede reconstruir por sí solo la sección. En ese caso enviá el respaldo
+y el código actual (src, sin datos operativos) para hacer una fusión manual.
+
+Pruebas: parche original y ya aplicado, recuperación de modificaciones
+simuladas en interfaz y backend, preservación de módulos nuevos y rechazo
+de conflictos. No se pudo ejecutar contra la instalación real de Windows.

@@ -2,6 +2,7 @@
 
 El puente evita que una pestaña ajena congelada bloquee connect_over_cdp.
 Solo expone la pestaña seleccionada y sus iframes a Playwright.
+Permite también la sesión de navegador necesaria para las descargas.
 No crea, navega, cierra ni descarta pestañas. No persiste tráfico ni sesiones.
 """
 
@@ -19,6 +20,11 @@ import uuid
 
 GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_FRAME = 32 * 1024 * 1024
+
+
+def allowed_attachment(info, target_id):
+    """El target browser controla descargas; no es una pestaña ajena."""
+    return info['type'] in {'iframe','browser'} or info['targetId']==target_id
 
 
 class WebSocket:
@@ -192,7 +198,7 @@ class ScopedCDP:
                                 if method == 'Target.attachedToTarget':
                                     info = params['targetInfo']
                                     # Iframes pertenecen al árbol seleccionado; no son páginas ajenas.
-                                    if info['type'] != 'iframe' and info['targetId'] != owner.target_id:
+                                    if not allowed_attachment(info,owner.target_id):
                                         session = params['sessionId']
                                         suppressed.add(session)
                                         # No dejar suspendida una pestaña ajena por el auto-attach.

@@ -1,0 +1,211 @@
+{
+  "hashes": {
+    "src/backend/xml_source.py": [
+      "12f3ceb8940d065a57996496c91eb38a21d339a58f643462474b670b3ca609c1",
+      "78c4a842bce8c5016aecdcc15201cb89bacbd2cdadfe54f290f13c8e0694246d",
+      "d79fbf985f385a3d581756607f989afcad98dfd7b50fee3affa1370f90c0936c"
+    ],
+    "src/backend/workspace_store.py": [
+      "bb77e66f1954a8372d1515bb715f4b1d62734ce569745869a5a1a98e38fd2670",
+      "63f8c3350af80185da2495981a0ad8a0a355f0d9282ffe928bb77035e256dfd4"
+    ],
+    "src/backend/cargar_lote.py": [
+      "d16e9a31100fcc348ed5848aacf38971167cd881d635e22d68743cf712272816"
+    ],
+    "src/backend/zeta_bot.py": [
+      "f996f9a2e61df69063d7655d5614087e650e5471950a66e0ce410ac0fec83219"
+    ],
+    "src/web/js/workflow.js": [
+      "6f01c3702341c026deeb245b96ab9e1630696195d6f6efa4e9131eeff6da0455"
+    ],
+    "src/web/js/invoice-layout.js": [
+      "9dbb9f323fc728a7bdeac83ecf6544334a6a095482b9e7538d19d3c07d0d4c58",
+      "8f577d6b216e156222a399c8e9ffbab296bb0758e517404862fd2f11911dc132"
+    ],
+    "tests/test_engine_boundaries.py": [
+      "4ecc57bb9243af2f90501c3caa7c162ac30882845a9e55ad502ed30dee9f1128"
+    ],
+    "launcher.py": [
+      "20ed090c11e3c25abfe260ff680ff766cb804abe97816b25f4274eca6f0a4f5f"
+    ],
+    "src/backend/zeta_compras.py": [
+      "05e0eb199aba98d03cd88e88f27a49d2143ad7d42ad8cf21b2cf15cf1f27ccbb"
+    ],
+    "src/backend/conciliar.py": [
+      "9849dff1aab72543ad8dd447cbe4695641b3f05304aff44832570f7fd09b9556"
+    ],
+    "tests/test_hotfix_generico_redondeo.py": [
+      "09e758382304a71569e4a8a2a27e9d91f39ffb802903b78421dae1314991b287"
+    ],
+    "tests/test_workflow.py": [
+      "fcf43edb7139ff1fb1318ccb91859e93152462209460a83707c4ac5e474b5662"
+    ],
+    "src/web/css/workflow.css": [
+      "acd6270ea756c803372c15ddf6077f55f253bcee6dc61909159fa9d975595185"
+    ],
+    "src/web/index.html": [
+      "224258670fb8160d61b08e5ee44700f2bdefb6be17fc0101add21fa9c259d178"
+    ],
+    "src/backend/workspace_jobs.py": [
+      "d3438b40dfa8ba221bf90bd98e69ef1114d1f68a99dc31444d9b43e2dacbc9a8"
+    ],
+    "src/web/js/catalog-manager.js": [
+      "f1de2f036a98bf7850fecc7d25b51d4248b6ba8822270ee1b7bc25822c29fa23"
+    ],
+    "tests/test_browser_workflow.py": [
+      "e3e7a0a4e61d12c3f32c038d0bd68dd5dba57fce4ee7936e950a61e592840d07"
+    ],
+    "tests/test_catalogos_automaticos.py": [
+      "f3bc071b37c009786b1a312cb28c3b3283f621150916f063235471ed599cb1e7"
+    ],
+    "tests/test_notas_credito.py": [
+      "4e5947cf068144cb7b040bf3f040dda003c2f0ed5f26348a147c12082db2bc14"
+    ],
+    "tests/test_servidor.py": [
+      "50362919c986efaa8baa67cb1802ded2a2adc05cf76bf58854f37715994c0781"
+    ],
+    "src/backend/chrome_connection.py": [
+      "0ad3ffb61c426c2d941cc8aeccb0cd3281a4d0c20d200b1cbe7c5bd562788a0f"
+    ],
+    "tests/test_zeta_session.py": [
+      "4e76011a8bba1ed1e6a937e9629d5648fedf45420146934a4452e14f69d2e55c"
+    ],
+    "tests/test_comparacion_zeta.py": [
+      "ed236004f975810374bcc23344d8b438ee5853be5a412c90d80e5dfb316847bb"
+    ],
+    "src/backend/comparison_jobs.py": [
+      "68bcd69e27861bbd4fcbc001735e010d1ca83e8282a08c0153be0ccea9f6d8c4"
+    ],
+    "src/backend/zeta_export.py": [
+      "cf7f999dcb6b5f6a9a2c7905a8957b011ba11aa9b68b3cf278935ddde51ae5ec"
+    ],
+    "src/web/comparacion.html": [
+      "251618d78450c2b60e85d901c1886d73f8bce17b8756bbd4c13fc1280b5385e5"
+    ],
+    "src/web/js/comparison.js": [
+      "26cce52e0b1ced2bddb697f61cfef6a5830ab7cb9a9a2062027b61be83b966ad"
+    ],
+    "src/web/js/comparison-bridge.js": [
+      "e53e1fd2309988438e1e87771eaa58f765310779cbe4f14b1264343c42354f9c"
+    ],
+    "tests/test_receptor_caratula.py": [
+      "301445d224f528555e16d1b7c7adaddd03c9c7d171e8321e52e3257ebe5594e0"
+    ],
+    "tests/test_busqueda_excel_lote.py": [
+      "b9ad5360813f8d2b8adc58bb3a8a3d32281bcac13efdf796344ae679e61b44ff"
+    ],
+    "tests/test_ajustes_globales.py": [
+      "3f205a0cb9fdf5b3f9b476057f9ad59cfc52cca5ff2a7f1961e83e4c61f11ae6",
+      "a15dca532255bd4d25705b9f03c4b621a68e939ae62f9a9596be618059b97640"
+    ],
+    "src/backend/search_scope.py": [
+      "9b8b70165ca8e352864a8b4febd479548e0edb966f4248cb7da8878ae86de8fd"
+    ],
+    "tests/test_periodo_junio.py": [
+      "632000db29ba254724d33a593a84c196cbd29ee0ad3c1c0352c5b289be477966"
+    ],
+    "src/backend/zeta_session.py": [
+      "8073c8fc9a2f6a2c966cd29ec460d903dfde392c215e7a687f6074e0dbe6b2d8"
+    ],
+    "tests/test_progreso_inicio.py": [
+      "e959b6f7290dfc76bdf6b07ccd334a8c92110b2c021b1796dd2b72a57f3901e9"
+    ],
+    "src/backend/cdp_transport.py": [
+      "6a3879cd903e5930b2382f85888f822623e355a6b60ee90ad0aa83c33ca980e4"
+    ],
+    "tests/test_cdp_descargas.py": [
+      "359a4f1494fd45cf454ee19d21c2a80bdabe6cc3b1f8cd16ac27139ba7ececd3"
+    ],
+    "tests/test_tratamientos_iva.py": [
+      "84c86c019a2c8e93706b6fce38117ac8fc89be7e9a91b164c3f51f64e0985f4c"
+    ],
+    "tests/test_percepcion_ajuste.py": [
+      "d7437c0ce9dd255b40b2ea2adb9f2bd93bdaa94bef4844d66cb2f54a2577af26",
+      "4ae7754b3d4dee3d08e92fc66e34e68fc61fcd509e7857d72952603b5c01e8b3"
+    ]
+  },
+  "patches": {
+    "src/backend/xml_source.py": [
+      {
+        "old": "\ndef payable_rounding(source, indices, tolerance):\n",
+        "new": "\ndef signed_global_nonbillable_amount(adjustment):\n    \"\"\"El movimiento determina el signo. Algunos emisores ya firman el descuento.\"\"\"\n    amount=decimal_value(adjustment['valor'])\n    if adjustment['movimiento']=='D':\n        return -abs(amount)\n    return amount\n\n\ndef payable_rounding(source, indices, tolerance):\n"
+      },
+      {
+        "old": "                       else decimal_value(source['lineas'][i]['monto'])) for i in origins),Decimal(0))\n        rounding+=sum(((Decimal(-1) if adj['movimiento']=='D' else Decimal(1))*decimal_value(adj['valor'])\n                       for adj in source.get('descuentosRecargosGlobales',[]) if adj['tipo']=='1' and adj['indicadorIVA'] in {'6','7'} and adj['movimiento'] in {'D','R'}),Decimal(0))\n",
+        "new": "                       else decimal_value(source['lineas'][i]['monto'])) for i in origins),Decimal(0))\n        rounding+=sum((signed_global_nonbillable_amount(adj)\n                       for adj in source.get('descuentosRecargosGlobales',[]) if adj['tipo']=='1' and adj['indicadorIVA'] in {'6','7'} and adj['movimiento'] in {'D','R'}),Decimal(0))\n"
+      },
+      {
+        "old": "                            'componentesXML':components}\n    if not delta or abs(delta)>min(tolerance,Decimal('1.00')):\n        return None\n    origins=[i for i in indices if source['lineas'][i]['indicadorIVA'] in {'6','7'}]\n",
+        "new": "                            'componentesXML':components}\n    if not delta:\n        return None\n    # Para diferencias no explicadas por el redondeo o la retención, conservar\n    # los importes fiscales originales y representar la diferencia aparte.\n    fallback={'monto':str(delta),'origenes':[],'tipo':'diferencia_importe_pagar',\n              'descripcion':'Diferencia importe a pagar','obligatorio':True}\n    if abs(delta)>min(tolerance,Decimal('1.00')):\n        return fallback\n    origins=[i for i in indices if source['lineas'][i]['indicadorIVA'] in {'6','7'}]\n"
+      },
+      {
+        "old": "                if g['indicadorIVA'] in {'6','7'} and g['tipo']=='1']\n    global_amount=sum(((Decimal(-1) if g['movimiento']=='D' else Decimal(1))*decimal_value(g['valor'])\n                       for g in globals_nf if g['movimiento'] in {'D','R'}),Decimal(0))\n",
+        "new": "                if g['indicadorIVA'] in {'6','7'} and g['tipo']=='1']\n    global_amount=sum((signed_global_nonbillable_amount(g)\n                       for g in globals_nf if g['movimiento'] in {'D','R'}),Decimal(0))\n"
+      },
+      {
+        "old": "        return {'monto':str(delta),'origenes':sorted(origins),'ajustesGlobales':globals_nf}\n    return None\n\n",
+        "new": "        return {'monto':str(delta),'origenes':sorted(origins),'ajustesGlobales':globals_nf}\n    return fallback\n\n"
+      },
+      {
+        "old": "        value_dr=decimal_value(adj['valor'])\n        if movement not in {'D','R'} or kind not in {'1','2'} or value_dr<0:\n            raise SourceError('Descuento o recargo global con movimiento, tipo o valor inválido.')\n",
+        "new": "        value_dr=decimal_value(adj['valor'])\n        # Un descuento no facturable fijo (D / 1 / 7) puede venir con\n        # signo negativo en ValorDR. El signo no se aplica dos veces.\n        signed_nonbillable_discount=(movement=='D' and kind=='1' and vat=='7')\n        if movement not in {'D','R'} or kind not in {'1','2'} or (value_dr<0 and not signed_nonbillable_discount):\n            raise SourceError('Descuento o recargo global con movimiento, tipo o valor inválido.')\n"
+      },
+      {
+        "old": "    assigned=sorted(set(manual_ignored) | set(no_monetarias) | set(auto_rounding))\n    grouped=invoice.get('agruparPorIVA') is True or bool(source.get('ajustesGlobales')) or decimal_value(source['totales'].get('retenido','0'))!=0\n    if source.get('ajustesGlobales') and any(source['lineas'][i]['indicadorIVA'] in VAT_RATES and decimal_value(source['lineas'][i]['monto'])!=0 for i in manual_ignored):\n",
+        "new": "    assigned=sorted(set(manual_ignored) | set(no_monetarias) | set(auto_rounding))\n    candidate=payable_rounding(source,rounding_line_indices(source,rounding_tolerance),rounding_tolerance)\n    grouped=invoice.get('agruparPorIVA') is True or bool(source.get('ajustesGlobales')) or decimal_value(source['totales'].get('retenido','0'))!=0 or bool(candidate and candidate.get('obligatorio'))\n    if source.get('ajustesGlobales') and any(source['lineas'][i]['indicadorIVA'] in VAT_RATES and decimal_value(source['lineas'][i]['monto'])!=0 for i in manual_ignored):\n"
+      },
+      {
+        "old": "            applied_globals=apply_global_adjustments(source,result)\n        candidate=payable_rounding(source,rounding_line_indices(source,rounding_tolerance),rounding_tolerance)\n        if 'pagar' in source['totales'] and cents(source['totales']['pagar'])!=cents(source['totales']['total']):\n",
+        "new": "            applied_globals=apply_global_adjustments(source,result)\n        if 'pagar' in source['totales'] and cents(source['totales']['pagar'])!=cents(source['totales']['total']):\n"
+      },
+      {
+        "old": "                if not target and (source.get('ajustesGlobales') or candidate.get('obligatorio')):\n                    target={key:result[0][key] for key in ('tipoDestino','codigoZeta','descripcionZeta')}\n                if not isinstance(target,dict) or not str(target.get('codigoZeta','')).strip() or not str(target.get('descripcionZeta','')).strip():\n",
+        "new": "                if not target and (source.get('ajustesGlobales') or candidate.get('obligatorio')):\n                    default_line=next((line for line in result if line['indicadorIVA']=='1'),result[0]) if candidate.get('tipo')=='diferencia_importe_pagar' else result[0]\n                    target={key:default_line[key] for key in ('tipoDestino','codigoZeta','descripcionZeta')}\n                if not isinstance(target,dict) or not str(target.get('codigoZeta','')).strip() or not str(target.get('descripcionZeta','')).strip():\n"
+      },
+      {
+        "old": "    total_difference=sum(bases.values())+sum(taxes.values())-cents(source['totales']['total'])\n    if total_difference:differences['total']=str(total_difference)\n    if bases['1']!=exempt_total:differences['exento']=str(bases['1']-exempt_total)\n",
+        "new": "    total_difference=sum(bases.values())+sum(taxes.values())-cents(source['totales']['total'])\n    if total_difference:\n        if adjustment and adjustment.get('tipo')=='diferencia_importe_pagar':\n            raise SourceError('Las líneas fiscales deben cuadrar con el total XML antes de añadir la diferencia del importe a pagar.')\n        differences['total']=str(total_difference)\n    if bases['1']!=exempt_total:differences['exento']=str(bases['1']-exempt_total)\n"
+      },
+      {
+        "old": "        plan['ajusteRedondeo']=adjustment\n        if adjustment.get('tipo')=='percepcion_retencion':plan['ajusteNoGravado']=adjustment\n        plan['totalesZeta']={**plan['totalesXML'],\n",
+        "new": "        plan['ajusteRedondeo']=adjustment\n        if adjustment.get('obligatorio'):plan['ajusteNoGravado']=adjustment\n        plan['totalesZeta']={**plan['totalesXML'],\n"
+      }
+    ],
+    "src/backend/workspace_store.py": [
+      {
+        "old": "            auto_rounding_indices=set(rounding_line_indices(source,tolerance))-manual_ignored-included_rounding\n            grouped=decision.get('groupByVat',True) is True or bool(source.get('ajustesGlobales')) or Decimal(source['totales'].get('retenido','0'))!=0\n            group_choices=grouped_destinations(source,decision,catalog,rules_for_invoice,legacy_for_invoice,sector_mapping,excluded|auto_rounding_indices) if grouped else {}\n",
+        "new": "            auto_rounding_indices=set(rounding_line_indices(source,tolerance))-manual_ignored-included_rounding\n            payable_adjustment=payable_rounding(source,set(rounding_line_indices(source,tolerance)),tolerance)\n            grouped=decision.get('groupByVat',True) is True or bool(source.get('ajustesGlobales')) or Decimal(source['totales'].get('retenido','0'))!=0 or bool(payable_adjustment and payable_adjustment.get('obligatorio'))\n            group_choices=grouped_destinations(source,decision,catalog,rules_for_invoice,legacy_for_invoice,sector_mapping,excluded|auto_rounding_indices) if grouped else {}\n"
+      },
+      {
+        "old": "                                if index not in excluded and raw['indicadorIVA'] not in supported}\n            rounding_adjustment=payable_rounding(source,set(rounding_line_indices(source,tolerance)),tolerance) if grouped else None\n            rounding_mode='load' if source.get('ajustesGlobales') or (rounding_adjustment and rounding_adjustment.get('obligatorio')) else decision.get('roundingMode','load' if decision.get('roundingDestination') else 'ignore')\n",
+        "new": "                                if index not in excluded and raw['indicadorIVA'] not in supported}\n            rounding_adjustment=payable_adjustment if grouped else None\n            rounding_mode='load' if source.get('ajustesGlobales') or (rounding_adjustment and rounding_adjustment.get('obligatorio')) else decision.get('roundingMode','load' if decision.get('roundingDestination') else 'ignore')\n"
+      },
+      {
+        "old": "            rounding_destination=decision.get('roundingDestination')\n            if rounding_adjustment and rounding_adjustment.get('obligatorio') and not rounding_destination:\n                saved=settings.get('payable_destinations:'+company,{}).get(source['rut'])\n",
+        "new": "            rounding_destination=decision.get('roundingDestination')\n            if rounding_adjustment and rounding_adjustment.get('tipo')=='percepcion_retencion' and not rounding_destination:\n                saved=settings.get('payable_destinations:'+company,{}).get(source['rut'])\n"
+      },
+      {
+        "old": "            if rounding_adjustment and not rounding_destination and len(kinds)==1:\n                pattern=r'percep|retenci' if rounding_adjustment.get('obligatorio') else r'\\bredondeo\\b'\n                candidates=[c for c in catalog if c['kind'] in kinds and re.search(pattern,c['name'],re.I)]\n",
+        "new": "            if rounding_adjustment and not rounding_destination and len(kinds)==1:\n                pattern=(r'percep|retenci' if rounding_adjustment.get('tipo')=='percepcion_retencion' else r'diferencia.*pagar|ajuste.*pagar' if rounding_adjustment.get('tipo')=='diferencia_importe_pagar' else r'\\bredondeo\\b')\n                candidates=[c for c in catalog if c['kind'] in kinds and re.search(pattern,c['name'],re.I)]\n"
+      },
+      {
+        "old": "            if rounding_adjustment and not rounding_destination and (source.get('ajustesGlobales') or rounding_adjustment.get('obligatorio')) and lines:\n                rounding_destination={'kind':lines[0]['tipoDestino'],'code':lines[0]['codigoZeta']}\n            if rounding_adjustment and rounding_mode=='load':\n",
+        "new": "            if rounding_adjustment and not rounding_destination and (source.get('ajustesGlobales') or rounding_adjustment.get('obligatorio')) and lines:\n                default_line=next((line for line in lines if line['indicadorIVA']=='1'),lines[0]) if rounding_adjustment.get('tipo')=='diferencia_importe_pagar' else lines[0]\n                rounding_destination={'kind':default_line['tipoDestino'],'code':default_line['codigoZeta']}\n            if rounding_adjustment and rounding_mode=='load':\n"
+      }
+    ],
+    "src/web/js/invoice-layout.js": [
+      {
+        "old": "  const hasGlobals=!!invoice.source.ajustesGlobales;\n  const forcedGrouping=hasGlobals||Number(invoice.source.totales.retenido||0)!==0;\n  panel.innerHTML=`<button type=\"button\" id=\"toggleTaxGrouping\" aria-pressed=\"${grouped}\" ${forcedGrouping?'disabled':''}>${forcedGrouping?'Agrupado por IVA':grouped?'Cargar por línea':'Agrupar por IVA'}</button>`;\n",
+        "new": "  const hasGlobals=!!invoice.source.ajustesGlobales;\n  const forcedGrouping=hasGlobals||Number(invoice.source.totales.retenido||0)!==0||!!invoice.rounding_adjustment?.obligatorio;\n  panel.innerHTML=`<button type=\"button\" id=\"toggleTaxGrouping\" aria-pressed=\"${grouped}\" ${forcedGrouping?'disabled':''}>${forcedGrouping?'Agrupado por IVA':grouped?'Cargar por línea':'Agrupar por IVA'}</button>`;\n"
+      },
+      {
+        "old": "  const loadRounding=invoice.rounding_mode==='load';\n  const adjustmentPattern=mandatoryAdjustment?/percep|retenci/i:/redondeo/i;\n  const adjustmentOptions=adjustment&&!manual?state.catalog.filter(c=>c.kind===kind)\n",
+        "new": "  const loadRounding=invoice.rounding_mode==='load';\n  const adjustmentPattern=adjustment?.tipo==='diferencia_importe_pagar'?/diferencia.*pagar|ajuste.*pagar/i:mandatoryAdjustment?/percep|retenci/i:/redondeo/i;\n  const adjustmentOptions=adjustment&&!manual?state.catalog.filter(c=>c.kind===kind)\n"
+      },
+      {
+        "old": "    ${hasGlobals?'<p class=\"muted\">Los descuentos y recargos globales se aplican a sus grupos de IVA. Las bases incluyen los ajustes y el redondeo conserva el importe final de la factura.</p>':''}\n    ${mandatoryAdjustment?`<p class=\"muted\">${esc(adjustmentLabel)}: se agrega una línea sin IVA de ${esc(invoice.source.moneda)} ${esc(fmt(adjustment.monto))} para conservar el importe a pagar. Podés cambiar su destino; se recuerda para este proveedor.</p>`:''}\n    ${groups.some(group=>group.iva==='11')?'<p class=\"muted\">Impuesto percibido conserva su propio grupo y se propone sin IVA adicional. Elegí el artículo o concepto que usás en Zeta.</p>':''}\n",
+        "new": "    ${hasGlobals?'<p class=\"muted\">Los descuentos y recargos globales se aplican a sus grupos de IVA. Las bases incluyen los ajustes y el redondeo conserva el importe final de la factura.</p>':''}\n    ${mandatoryAdjustment?`<p class=\"muted\">${esc(adjustmentLabel)}: se agrega una línea sin IVA de ${esc(invoice.source.moneda)} ${esc(fmt(adjustment.monto))} para conservar el importe a pagar. Podés cambiar su destino.${adjustment?.tipo==='percepcion_retencion'?' Se recuerda para este proveedor.':''}</p>`:''}\n    ${groups.some(group=>group.iva==='11')?'<p class=\"muted\">Impuesto percibido conserva su propio grupo y se propone sin IVA adicional. Elegí el artículo o concepto que usás en Zeta.</p>':''}\n"
+      }
+    ]
+  }
+}

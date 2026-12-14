@@ -6,6 +6,7 @@ function reviewReport(invoice){
     comprobante:invoice.source,estado:invoice.state,motivos:invoice.reasons,
     decisiones:invoice.decision,propuestas:invoice.proposals,
     envioZeta:invoice.payload,plan:invoice.plan,gruposIVA:invoice.tax_groups,
+    tratamientosIVA:invoice.tax_treatments,
     duplicados:invoice.duplicate_state,ultimoResultado:invoice.last_result,
     confirmacionProveedorPendiente:invoice.supplier_confirmation_required,
     comprobacionProveedor:invoice.supplier_confirmation_proof,
@@ -39,7 +40,8 @@ lineHTML=function(i,l,n){
   const effective=i.payload.lineas.find(line=>line.origenes.includes(n));
   const choice=i.decision.lines?.[n]?.ignore?i.decision.lines[n]:(effective?{kind:effective.tipoDestino,code:effective.codigoZeta,ivaZeta:effective.ivaZeta}:i.decision.lines?.[n]||i.proposals[n]?.rule);
   const chosen=state.catalog.find(c=>c.kind===choice?.kind&&c.code===choice?.code);
-  const tax={'1':'Exento','2':'10%','3':'22%','5':'Entrega gratuita (sin IVA)','6':'No facturable','7':'No facturable','11':'Impuesto percibido','12':'IVA en suspenso'}[l.indicadorIVA]||'Indicador fiscal '+l.indicadorIVA;
+  const indicator=i.tax_treatments?.[l.indicadorIVA]||l.indicadorIVA;
+  const tax=({'1':'Exento','2':'10%','3':'22%','5':'Entrega gratuita (sin IVA)','6':'No facturable','7':'No facturable','11':'Impuesto percibido','12':'IVA en suspenso'}[indicator]||'Indicador fiscal '+indicator)+(indicator!==l.indicadorIVA?' · XML '+l.indicadorIVA:'');
   if(i.auto_rounding_lines?.includes(n)){
     const groupedRounding=i.rounding_mode==='load'&&i.rounding_adjustment?.origenes.includes(n);
     return `<div class="invoice-row ignored"><div class="line-description"><span class="line-number">${n+1}</span><div><strong>${esc(l.descripcion)}</strong><small>${groupedRounding?'El ajuste se carga en un renglón separado.':'Redondeo omitido por defecto; se conserva en el XML.'}</small></div></div><div class="numeric" data-label="Cantidad">${esc(l.cantidad)}</div><div class="numeric" data-label="IVA">${esc(tax)}</div><div class="numeric" data-label="Importe">${esc(l.monto)}</div><div class="line-assignment"><small>${groupedRounding?'Destino elegido en Agrupar por IVA':'No requiere destino'}</small>${['1','2','3'].includes(l.indicadorIVA)?`<button class="text-button" id="ignore${n}">Cargar en su grupo de IVA</button>`:''}</div></div>`;
@@ -59,7 +61,7 @@ lineHTML=function(i,l,n){
       <div class="line-editor"><label hidden>Tipo<select id="kind${n}"><option value="article">Artículo</option><option value="concept" ${(i.decision.destinationKind||choice?.kind)==='concept'?'selected':''}>Gasto</option></select></label>
       <label>Buscar destino<input id="search${n}" placeholder="Código o descripción"></label>
       <div class="choices" id="choices${n}"></div>
-      ${['1','2','3'].includes(l.indicadorIVA)?`<label>IVA en Zeta<select id="lineVat${n}">${zetaVatOptions(choice?.ivaZeta||l.indicadorIVA)}</select></label>`:''}
+      ${['1','2','3'].includes(indicator)?`<label>IVA en Zeta<select id="lineVat${n}">${zetaVatOptions(choice?.ivaZeta||indicator)}</select></label>`:''}
       <small class="muted">${esc(i.proposals[n]?.reason||'')}</small>
       <small class="muted">El IVA elegido se guarda para este comprobante.</small></div></details>
       ${Number(l.monto)<=0||['6','7'].includes(l.indicadorIVA)?`<button class="text-button" id="ignore${n}">Ignorar línea</button>`:''}
@@ -180,11 +182,14 @@ function invoiceLayout(invoice,panel){
 }
 
 function addTaxGrouping(invoice,before){
+  addFiscalTreatments(invoice,before);
   const panel=document.createElement('section');
   panel.className='tax-grouping';
   const grouped=invoice.payload.agruparPorIVA===true;
   const manual=invoice.state==='manual';
-  panel.innerHTML=`<button type="button" id="toggleTaxGrouping" aria-pressed="${grouped}">${grouped?'Cargar por línea':'Agrupar por IVA'}</button>`;
+  const hasGlobals=!!invoice.source.ajustesGlobales;
+  const forcedGrouping=hasGlobals||Number(invoice.source.totales.retenido||0)!==0||!!invoice.rounding_adjustment?.obligatorio;
+  panel.innerHTML=`<button type="button" id="toggleTaxGrouping" aria-pressed="${grouped}" ${forcedGrouping?'disabled':''}>${forcedGrouping?'Agrupado por IVA':grouped?'Cargar por línea':'Agrupar por IVA'}</button>`;
   before.before(panel);
   $('toggleTaxGrouping').onclick=()=>decide(invoice.key,{groupByVat:!grouped});
   if(!grouped)return;
@@ -199,10 +204,13 @@ function addTaxGrouping(invoice,before){
   const formatter=new Intl.NumberFormat('es-UY',{minimumFractionDigits:2,maximumFractionDigits:2});
   const fmt=value=>value==null?'':formatter.format(value);
   const adjustment=invoice.rounding_adjustment;
+  const adjustmentLabel=adjustment?.descripcion||'Redondeo';
+  const mandatoryAdjustment=!!adjustment?.obligatorio;
   const savedAdjustment=invoice.rounding_destination||invoice.decision.roundingDestination;
   const loadRounding=invoice.rounding_mode==='load';
+  const adjustmentPattern=adjustment?.tipo==='diferencia_importe_pagar'?/diferencia.*pagar|ajuste.*pagar/i:mandatoryAdjustment?/percep|retenci/i:/redondeo/i;
   const adjustmentOptions=adjustment&&!manual?state.catalog.filter(c=>c.kind===kind)
-    .sort((a,b)=>Number(/redondeo/i.test(b.name))-Number(/redondeo/i.test(a.name))):[];
+    .sort((a,b)=>Number(adjustmentPattern.test(b.name))-Number(adjustmentPattern.test(a.name))):[];
   function destination(group){
     if(manual||!['1','2','3','11','12'].includes(group.iva)||!group.origenes.length)return '';
     const choices=group.origenes.map(index=>linesByOrigin.get(index));
@@ -217,14 +225,16 @@ function addTaxGrouping(invoice,before){
       <label>IVA en Zeta<select data-group-vat="${esc(group.iva)}" aria-label="IVA en Zeta para ${esc(group.etiqueta)}">${zetaVatOptions(rate)}</select></label>`;
   }
   panel.insertAdjacentHTML('beforeend',`<p class="muted">${manual?'Desglose del XML para completar en Zeta. Cada tratamiento especial queda separado.':'El IVA se completa según el XML. Podés editarlo y Cerecito comprueba los totales.'}</p>
+    ${hasGlobals?'<p class="muted">Los descuentos y recargos globales se aplican a sus grupos de IVA. Las bases incluyen los ajustes y el redondeo conserva el importe final de la factura.</p>':''}
+    ${mandatoryAdjustment?`<p class="muted">${esc(adjustmentLabel)}: se agrega una línea sin IVA de ${esc(invoice.source.moneda)} ${esc(fmt(adjustment.monto))} para conservar el importe a pagar. Podés cambiar su destino.${adjustment?.tipo==='percepcion_retencion'?' Se recuerda para este proveedor.':''}</p>`:''}
     ${groups.some(group=>group.iva==='11')?'<p class="muted">Impuesto percibido conserva su propio grupo y se propone sin IVA adicional. Elegí el artículo o concepto que usás en Zeta.</p>':''}
     ${invoice.source.lineas.some(line=>Number(line.monto)<0)?'<p class="muted">Las líneas negativas se descuentan dentro de su grupo de IVA.</p>':''}
     <div class="catalog-table"><table><thead><tr><th>Grupo</th><th>Base</th><th>IVA</th><th>Importe</th>${manual?'':'<th>Destino en Zeta</th>'}</tr></thead>
     <tbody>${groups.map(g=>`<tr><td>${esc(g.etiqueta)}</td><td>${esc(fmt(g.base))}</td><td>${esc(fmt(g.impuesto))}</td><td>${esc(fmt(g.importe))}</td>${manual?'':`<td>${destination(g)}</td>`}</tr>`).join('')}</tbody></table></div>
     <p class="muted">Total fiscal del XML · ${esc(invoice.source.moneda)} ${esc(fmt(invoice.source.totales.total))}${invoice.source.totales.pagar? ` · Importe a pagar ${esc(fmt(invoice.source.totales.pagar))}`:''}</p>
     ${invoice.plan?.totalesZeta&&Number(invoice.plan.totalesZeta.total)!==Number(invoice.source.totales.total)?`<p>Total a cargar en Zeta con los ajustes elegidos · <strong>${esc(invoice.source.moneda)} ${esc(fmt(invoice.plan.totalesZeta.total))}</strong></p>`:''}
-    ${adjustment&&!manual?`<label>Redondeo<select id="roundingMode"><option value="ignore" ${!loadRounding?'selected':''}>Ignorar dentro de la tolerancia</option><option value="load" ${loadRounding?'selected':''}>Cargar como renglón separado</option></select></label><label ${loadRounding?'':'hidden'}>Destino del redondeo en Zeta · ${esc(invoice.source.moneda)} ${esc(fmt(adjustment.monto))} · Sin IVA
-      <select id="roundingDestination"><option value="">Elegí el destino que usás para redondeos…</option>${adjustmentOptions.map(c=>`<option value="${esc(c.code)}" ${savedAdjustment?.kind===kind&&savedAdjustment.code===c.code?'selected':''}>${esc(c.code)} · ${esc(c.name)}</option>`).join('')}</select>
+    ${adjustment&&!manual?`<label>${esc(adjustmentLabel)}<select id="roundingMode" ${hasGlobals||mandatoryAdjustment?'disabled':''}><option value="ignore" ${!loadRounding?'selected':''}>Ignorar dentro de la tolerancia</option><option value="load" ${loadRounding?'selected':''}>Cargar como renglón separado</option></select></label><label ${loadRounding?'':'hidden'}>Destino en Zeta · ${esc(invoice.source.moneda)} ${esc(fmt(adjustment.monto))} · Sin IVA
+      <select id="roundingDestination"><option value="">Elegí el destino de ${esc(adjustmentLabel.toLowerCase())}…</option>${adjustmentOptions.map(c=>`<option value="${esc(c.code)}" ${savedAdjustment?.kind===kind&&savedAdjustment.code===c.code?'selected':''}>${esc(c.code)} · ${esc(c.name)}</option>`).join('')}</select>
     </label>`:''}
     <button type="button" id="copyTaxGrouping">Copiar resumen</button>`);
   const roundingMode=$('roundingMode');
@@ -249,6 +259,19 @@ function addTaxGrouping(invoice,before){
     await navigator.clipboard.writeText([header,'Grupo\tBase\tIVA\tImporte',...text].join('\n'));
     $('notice').textContent='Resumen por IVA copiado.';
   });
+}
+
+function addFiscalTreatments(invoice,before){
+  const known=new Set(['1','2','3','5','6','7','11','12']);
+  const codes=[...new Set(invoice.source.lineas.map(line=>line.indicadorIVA)
+    .concat((invoice.source.descuentosRecargosGlobales||[]).map(item=>item.indicadorIVA)))]
+    .filter(code=>code&&!known.has(code));
+  if(!codes.length)return;
+  const panel=document.createElement('section');panel.className='tax-grouping';
+  panel.innerHTML=`<h3>Tratamiento de IVA</h3><p class="muted">Elegí cómo cargar estos indicadores. Se recuerda para las próximas facturas de esta empresa. Las bases, el IVA y el total deben coincidir con el XML.</p><div class="fields">${codes.map(code=>`<label>Indicador XML ${esc(code)}<select data-fiscal-indicator="${esc(code)}" aria-label="Tratamiento para indicador ${esc(code)}">${[['','Elegir tratamiento…'],['1','IVA 0%'],['2','IVA 10%'],['3','IVA 22%']].map(([value,label])=>`<option value="${value}" ${(invoice.tax_treatments?.[code]||'')===value?'selected':''}>${label}</option>`).join('')}</select></label>`).join('')}</div>`;
+  panel.querySelectorAll('[data-fiscal-indicator]').forEach(select=>select.onchange=()=>
+    decide(invoice.key,{vatTreatments:{[select.dataset.fiscalIndicator]:select.value}}));
+  before.before(panel);
 }
 
 function supplierSearch(){

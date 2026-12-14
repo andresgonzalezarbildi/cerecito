@@ -71,7 +71,8 @@ class SessionTests(unittest.TestCase):
         def goto(url, **kwargs):
             if url.endswith('/z.gestion.comprobantes.compras'): page.url = url
         page.goto.side_effect = goto
-        prepare_session(page, {'empresa_rut': '000000000002'})
+        proof=prepare_session(page, {'empresa_rut': '000000000002'})
+        self.assertEqual(proof,{'rut':'000000000002','seleccionada':True,'origen':'selector_empresas'})
         locator('#BTNENTER').click.assert_called_once()
         locator('#vSELECCIONAR_0002').click.assert_called_once_with(timeout=10000)
         self.assertTrue(page.url.endswith('/z.gestion.comprobantes.compras'))

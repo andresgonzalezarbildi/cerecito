@@ -1,4 +1,45 @@
-﻿CERECITO | ACTUALIZACION DEL 18/11/2026
+﻿CORRECCIÓN ADICIONAL DEL 27/11/2026 — REDONDEO GLOBAL NEGATIVO
+
+Los descuentos globales no facturables fijos (TpoMovDR=D, TpoDR=1,
+IndFactDR=7) pueden incluir un ValorDR ya negativo. Se conserva el XML
+original y se interpreta el importe como descuento sin invertir dos veces
+el signo. Se carga el ajuste separado con IVA 0%, sin alterar bases ni IVA.
+Los valores negativos de otros ajustes no reconocidos siguen bloqueados.
+
+Verificado con los dos CFE de Electroquímica:
+A/294094: fiscal 17202.01, ajuste -0.01, a pagar 17202.00.
+A/294097: fiscal 25803.02, ajuste -0.02, a pagar 25803.00.
+Pasaron 12 pruebas de cálculo de ajustes globales y ambas comprobaciones
+con los XML originales. No se realizó carga real en Zeta.
+
+CERECITO | ACTUALIZACION DEL 27/11/2026
+
+Diferencia entre total fiscal e importe a pagar (IVA 0%)
+Si el plan antes quedaba bloqueado por una diferencia no explicada entre
+MntPagar y MntTotal, agrega automáticamente una línea separada exenta
+por MntPagar - MntTotal, positiva o negativa. Mantiene el XML, su total
+fiscal y los impuestos originales. Las líneas fiscales deben cuadrar con
+el total antes de añadir el ajuste; las demás validaciones siguen vigentes.
+Las percepciones y retenciones identificadas, y el tratamiento de redondeos
+ya reconocido, conservan sus reglas anteriores.
+
+El ajuste se muestra en Agrupar por IVA y se propone un destino del catálogo
+para diferencias de pago, el exento de la factura o su primer destino.
+Se puede cambiar el destino. El importe no lleva IVA adicional.
+Revisar el destino y la diferencia si MntPagar incluye saldos anteriores.
+
+Instalación: cerrar Cerecito, extraer el ZIP en su carpeta principal,
+ejecutar ACTUALIZAR_CERECITO.bat y reabrir. Ctrl+F5 si es necesario.
+Volver a revisar los comprobantes pendientes; reimportar XML si falta MntPagar.
+
+Verificación de esta revisión: 16 pruebas de cálculo pasaron, incluyendo
+diferencias positivas y negativas, percepciones, retenciones y redondeos.
+No se ejecutaron las pruebas de integración que requieren los módulos y
+migraciones de la instalación completa ni cargas reales en Zeta.
+
+--- HISTORIAL DE ACTUALIZACIONES ---
+
+CERECITO | ACTUALIZACION DEL 25/11/2026
 
 Instalación
 1. Cerrá Cerecito.
@@ -7,6 +48,191 @@ Instalación
 4. Abrí Cerecito otra vez. Si la vista anterior sigue abierta, presioná Ctrl+F5.
 
 El instalador crea un respaldo de los archivos que actualiza.
+
+Percepción o retención como línea adicional sin IVA
+Cuando el importe a pagar difiere del total fiscal, Cerecito comprueba
+MntTotRetenido, el detalle RetencPercep y los redondeos no facturables.
+En esa versión, si los componentes explicaban la diferencia, se agregaba
+una línea sin IVA conservando las bases e impuestos de los productos.
+La revisión del 27/11 amplía este tratamiento a diferencias no explicadas.
+
+Frontini A/1934356: total fiscal $26.626,57, percepción $293,30 y redondeo
+$0,13. Se agrega una línea sin IVA de $293,43 y el total a cargar es $26.920.
+Si el ajuste es una retención que disminuye el pago, la línea resta.
+
+Se propone un destino de percepción/retención del mismo tipo que la factura
+si hay uno solo en el catálogo; de lo contrario se usa el destino de la
+factura con IVA 0%. Podés cambiarlo en Agrupar por IVA. La elección explícita
+se guarda para las siguientes facturas del mismo proveedor y empresa.
+El ajuste identificado se carga completo para conservar el importe a pagar.
+
+Después de instalar, volvé a importar el ZIP para leer estos campos del XML.
+Se conservan las elecciones y los comprobantes ya confirmados con igual XML.
+
+Verificación: 185 pruebas ejecutadas, 184 pasaron y una visual se omitió.
+Se comprobaron percepción, retención con signo negativo, redondeo, selección
+y persistencia de destino, reimportación y rechazo de diferencias sin explicar.
+Frontini A/1934356 quedó lista en una base temporal con total exacto $26.920.
+No se realizaron cargas reales en Zeta.
+
+Tratamiento de IVA elegible y recordado
+Los indicadores de IVA todavía no reconocidos ya no fuerzan carga manual.
+La factura muestra Tratamiento de IVA: elegí 0%, 10% o 22% para cada código.
+La elección se guarda automáticamente para esta empresa y se reutiliza
+en sus próximas facturas, aunque cambie el proveedor. Podés cambiarla o
+volver a Elegir tratamiento para quitar la preferencia.
+No es necesario actualizar el programa por cada código fiscal nuevo.
+
+Los destinos de artículos y conceptos siguen siendo editables y aprendibles.
+El agrupado usa el tratamiento elegido. El informe conserva el indicador
+original, la elección, el XML sin modificar y los hashes originales.
+Las bases, el IVA y el total deben coincidir con el encabezado del XML.
+Una elección incompatible queda en Necesitan una decisión con su motivo;
+no se fuerza el total ni se envía automáticamente a carga manual.
+Las cobranzas, redondeos no facturables y tratamientos ya reconocidos
+mantienen su interpretación para evitar convertir deudas o pagos en compras.
+
+Para aplicar esta versión: cerrá Cerecito y su Chrome, ejecutá el instalador,
+volvé a abrir y presioná Ctrl+F5. No hace falta reimportar el lote.
+En las facturas con indicador 16, elegí IVA 0% en Tratamiento de IVA y el
+destino contable. La elección queda disponible para las demás facturas.
+
+Comprobaciones
+178 pruebas ejecutadas: 177 pasaron y una visual se omitió. Se comprobó
+la selección, persistencia, reinicio, aprendizaje, cambio y eliminación de
+preferencias, separación entre empresas y comprobación de totales.
+Las facturas reales A/606 y A/607 quedaron listas por $45.000 y $30.000
+con indicador original 16 e IVA 0,00 en el plan de carga. Sus importes
+brutos/netos son equivalentes por no contener IVA. No se guardaron en Zeta.
+El selector se comprobó con una simulación del DOM; la revisión visual
+completa en la aplicación del usuario queda pendiente.
+
+Corrección del puente de Chrome para descargar Excel
+Antes de instalar, cerrá Cerecito y la ventana de Chrome que usa Cerecito.
+Después ejecutá ACTUALIZAR_CERECITO.bat y abrí Cerecito de nuevo.
+
+El puente de conexión descartaba las sesiones de tipo browser como si fueran
+pestañas ajenas. Playwright usa una sesión browser para configurar la carpeta
+de descarga; al perder esa respuesta quedaba esperando antes de pulsar Excel.
+Se permite ahora esa sesión y se conserva el filtro de las demás pestañas.
+Se mantiene bloqueado cerrar Chrome o sus pestañas desde el puente.
+La pantalla muestra también Preparando el control de descargas de Chrome
+antes de abrir esa sesión.
+
+El fallo fue reproducido con tráfico simulado: el filtro anterior pierde la
+respuesta de descargas y la corrección la entrega, sin exponer otras pestañas.
+Pasaron las pruebas del puente, las nueve de comparación/descarga y las seis
+de conexión/sesión. La descarga real en Zeta requiere comprobarse al reiniciar.
+El ZIP recibido se lee correctamente: 119 CFE únicos, con tres notas previas
+a junio excluidas del período de búsqueda.
+
+Excel directo después de preparar las fechas
+Corrección del bloqueo en Aplicando el período de búsqueda en Zeta.
+Se completan y verifican desde, hasta y filtro. A continuación se pulsa
+Excel directamente, usando el evento nativo de Zeta con esos valores.
+Se eliminó el REFRESH adicional y la espera de indicadores internos de
+GeneXus que detenían la preparación antes de la descarga.
+Se comprueba además que la fecha desde del Excel descargado corresponda
+al período solicitado, cuando ese dato está incluido en el archivo.
+
+Verificado localmente con 168 pruebas (una visual omitida). La prueba de
+filtros comprueba que no se invoque REFRESH ni se consulten indicadores
+internos de actividad. La descarga real en la sesión del usuario sigue
+pendiente de verificar.
+
+Preparación del lote y bloqueo en 0 comprobantes
+Se eliminó la búsqueda inicial del comprobante de control. Se verifica la
+empresa desde su selección por RUT y se pasa directamente al Excel del lote.
+Al aplicar las fechas se espera que Zeta termine de procesarlas, con límite
+de 30 segundos; no se espera un POST específico ni su cuerpo de respuesta.
+La consulta continúa desde el 01/06/2026 y no recorre páginas de facturas.
+
+La pantalla muestra el paso actual: conexión con Chrome, apertura de empresa,
+fechas, clic en Excel, espera del archivo, lectura y comparación del lote.
+Hay un botón Cancelar búsqueda en la propia pantalla de preparación.
+Si falla, el motivo identifica la etapa. El contador solo aumenta cuando
+se termina un comprobante, nunca por los mensajes de preparación.
+
+Comprobaciones locales: 167 pruebas existentes completadas (una visual omitida)
+y una nueva prueba de mensajes de preparación sin alterar el contador.
+La descarga y el acceso en la sesión real del usuario requieren verificación.
+
+Búsquedas desde junio de 2026
+El inicio mínimo de búsqueda es 01/06/2026. El Excel usado para verificar
+el lote se descarga desde ese día hasta hoy. Los XML anteriores no amplían
+el período y se omiten sin buscarlos ni cargarlos.
+El mismo límite se aplica al control de empresa, a la recuperación de
+intentos, a la comparación y a la exportación de compras.
+Cada consulta abarca como máximo 365 días. Al avanzar el calendario, el
+inicio se ajusta si fuera necesario para respetar el límite de un año.
+La actualización se aplica también al lote ya importado, sin borrarlo.
+
+Se comprobaron el límite del 31 de mayo / 1 de junio, un lote mixto con
+facturas antiguas y actuales, y períodos de más de un año.
+
+Descuentos y recargos globales automáticos
+Los ajustes globales del XML ya no obligan a cargar manualmente en Zeta.
+Se distribuyen entre los grupos de IVA indicados por el documento. Cuando
+el ajuste es común, se reparte proporcionalmente entre las bases afectadas.
+Se admiten importes y porcentajes, descuentos y recargos, con importes netos
+o brutos. Las bases y el IVA finales se comprueban contra el encabezado XML.
+El detalle original y los hashes del XML se conservan sin modificar.
+Estas facturas se cargan agrupadas por IVA para aplicar el descuento una
+sola vez y conservar el impuesto que corresponde a cada grupo.
+
+En facturas con ajustes globales, los redondeos identificados se cargan
+para coincidir exactamente con el importe a pagar. Se propone el destino
+específico de redondeo si hay uno solo, o el destino de la factura; podés
+cambiar el destino. El redondeo se conserva sin IVA adicional.
+Las inconsistencias fiscales siguen mostrando su motivo para corregirlo;
+no se inventa una tasa ni se fuerza un importe incompatible con el XML.
+
+Después de instalar, volvé a importar el mismo ZIP para leer el detalle de
+los ajustes globales. Se conservan los destinos elegidos y los comprobantes
+ya confirmados con el mismo XML.
+
+Verificación de esta versión
+Se ejecutaron 162 pruebas automáticas: 161 pasaron y una visual se omitió.
+En una base temporal, con destinos de prueba, quedaron listas las facturas
+reales Multitor A/19354 ($7.868,00), Multitor A/19414 ($274,00) y BSE
+B/6848270 ($47.603,00), con suma exacta de líneas y total final del XML.
+No se realizaron cargas reales en Zeta.
+
+Búsqueda de facturas sin recorrer páginas
+Al comenzar cada revisión o carga, Cerecito descarga una sola vez el Excel
+actualizado de compras de Zeta y busca todo el lote en memoria por número
+exacto, con las verificaciones de proveedor, tipo, moneda e importe.
+Una factura número 13 ya no hace recorrer las páginas que contienen 13
+como parte de otro número. Tampoco se repite la búsqueda antes del alta.
+El Excel abarca los años de búsqueda de las facturas del lote. Se conserva
+la descarga para identificar el archivo usado por cada revisión.
+Una nueva revisión o carga descarga un Excel nuevo.
+
+El control inicial de empresa se conserva y lee solo la primera página.
+Los intentos interrumpidos mantienen una revisión específica limitada a la
+primera página: si no alcanza para aclarar la cabecera, quedan pendientes
+para revisar en Zeta; no se recorren 70 páginas ni se recrean a ciegas.
+Las coincidencias ambiguas del Excel se dejan para revisión.
+
+Comprobación de esta versión
+Pasaron 152 pruebas automáticas, con una prueba visual omitida.
+Se simuló una búsqueda número 13 con 70 páginas y no se avanzó de página.
+Se simuló un lote de varias facturas: una descarga y ninguna búsqueda
+individual habitual. No se ejecutaron cargas reales en Zeta.
+
+XML de Itaú sin Receptor
+La lectura acepta el RUT de RutReceptor en la carátula del envío cuando
+el comprobante no incluye el bloque Receptor y el emisor coincide con
+la carátula. Conserva el XML y sus hashes sin agregarle datos.
+Sigue verificando que el receptor corresponda a la empresa configurada.
+Los CFE repetidos en distintos archivos del ZIP se importan una sola vez.
+Después de actualizar, volvé a importar el ZIP original completo.
+
+Verificación de esta corrección
+El ZIP del 15 al 23/11/2026 se importó en una base temporal: 117 CFE únicos,
+incluidos B/817383 (USD 28,80), B/817384 ($ 1.234,24) y A/186370 ($ 23,11).
+Al reimportarlo se mantuvieron los mismos 117 CFE.
+Se verificó la lectura local; no se ejecutaron cargas reales en Zeta.
 
 Comparación automática del ZIP con Zeta
 En el menú lateral, abrí Comparar con Zeta y pulsá Exportar de Zeta y comparar.

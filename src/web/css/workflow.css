@@ -22,6 +22,18 @@
 @media(max-width:600px){.invoice-sheet .invoice-sticky{grid-template-columns:minmax(0,1fr) 115px;padding:12px;gap:8px}.invoice-sticky h2{font-size:16px}.invoice-sticky p{font-size:11px}.invoice-columns{display:none}.invoice-row{grid-template-columns:repeat(3,1fr);gap:10px}.line-description,.line-assignment{grid-column:1/-1}.numeric{text-align:left}.numeric:before{content:attr(data-label);display:block;font-size:10px;color:#63776e;margin-bottom:3px}.invoice-sector{flex-wrap:wrap}.invoice-sector>label{flex-basis:45%}.sector-settings summary{font-size:11px}.sector-settings[open] #sectorMapping{right:0;width:250px}.invoice-sector>button{width:100%}.invoice-total{padding:18px 14px;gap:18px}.invoice-actions{padding:0 14px;gap:6px}.invoice-extra{padding:12px 14px}.invoice-sheet>.warning{margin:12px}}
 .supplier-field{min-width:0}.supplier-current{display:block;margin-top:7px;font-size:11px;overflow-wrap:anywhere}.supplier-matches{max-height:230px;overflow-y:auto;margin-top:5px}.supplier-matches:empty{display:none}.invoice-sheet .supplier-matches button{display:block;width:100%;text-align:left;border-radius:0;border:0;border-bottom:1px solid #e2e8e4;padding:8px;background:#f7faf8;overflow-wrap:anywhere}.supplier-matches button strong,.supplier-matches button small{display:block}.supplier-matches button small{margin-top:3px;color:#63776e;font-size:11px}.invoice-sheet .supplier-matches button:hover,.invoice-sheet .supplier-matches button:focus{background:#e3eee7}.supplier-field>small{font-size:11px}
 .invoice-sheet select[hidden]{display:none}
+#cash-plan-table{width:100%;min-width:1080px;border-collapse:collapse}
+#cash-plan-table :is(th,td){padding:8px;text-align:left;border-bottom:1px solid #cbd5d1}
+#cash-plan-table select[aria-label="Tipo de operación"]{min-width:220px;width:100%}
+#cash-plan-table input[list]{min-width:245px;width:100%}
+#cash-plan-table [hidden]{display:none!important}
+#cash-plan-table tr[data-state="pending"]{background:#fff1cc;color:#593600}
+#cash-plan-table tr[data-state="approved"]{background:#daf2e2;color:#12462c}
+#cash-plan-table tr[data-state="skipped"]{background:#ecedf1;color:#35394b}
+#cash-plan-table tr[data-state="review"]{background:#fbe4e1;color:#75271c}
+#cash-plan-table .cash-plan-state{display:block;font-weight:700;margin-bottom:4px}
+#cash-results .cash-result-verified td:first-child{color:#12462c;background:#daf2e2;font-weight:700}
+#cash-results .cash-result-pending td:first-child{color:#75271c;background:#fbe4e1;font-weight:700}
 .catalog-table{overflow-x:auto;margin:14px 0}.catalog-table table{border-collapse:collapse;width:100%;font-size:13px}.catalog-table th,.catalog-table td{text-align:left;padding:10px 12px;border-bottom:1px solid #e2e8e4}.catalog-table th{background:#f3f7f4}.catalog-table td:first-child{white-space:nowrap;font-variant-numeric:tabular-nums}
 
 .tax-grouping{padding:14px 24px;border-bottom:1px solid var(--invoice-border)}.tax-grouping .catalog-table{margin:10px 0}.tax-grouping .muted{font-size:12px}

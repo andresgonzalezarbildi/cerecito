@@ -51,7 +51,7 @@ class ExportTests(unittest.TestCase):
             path.write_bytes(b'not an Excel file')
             with self.assertRaises(Exception):validate_export(path)
 
-    def test_filters_refresh_once_without_reading_grid_or_pagination(self):
+    def test_filters_do_not_refresh_or_wait_for_internal_flags(self):
         from unittest.mock import MagicMock
         page = MagicMock()
         values = {'#vDOCFECHA1':'31/10/26', '#vDOCFECHA1_TO':'13/11/26', '#vFILTERFULLTEXT':''}
@@ -63,9 +63,9 @@ class ExportTests(unittest.TestCase):
         with patch('zeta_compras.set_control') as set_control:
             apply_export_filters(page, '31/10/26', '13/11/26')
             self.assertEqual([call.args[1:] for call in set_control.call_args_list], list(values.items()))
-        self.assertEqual(page.expect_response.call_count, 1)
-        self.assertEqual(page.evaluate.call_args_list[0].args, ("gx.O.executeServerEvent('REFRESH', true, null, false, false)",))
-        page.expect_response.return_value.__enter__.return_value.value.finished.assert_called_once()
+        self.assertEqual(page.expect_response.call_count, 0)
+        page.evaluate.assert_not_called()
+        page.wait_for_timeout.assert_not_called()
 
     def test_click_once_and_read_completed_file_without_download_events(self):
         from unittest.mock import MagicMock
@@ -87,7 +87,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(download_excel(page,folder,lambda:False,progress=messages.append),target)
             page.locator.assert_called_once_with('#BTNEXPORT')
             self.assertEqual(clicks,[{'timeout':10000,'no_wait_after':True}])
-            self.assertEqual(len(messages),2)
+            self.assertEqual(len(messages),3)
             self.assertEqual(session.send.call_args_list[-1].args,
                              ('Browser.setDownloadBehavior',{'behavior':'default','eventsEnabled':False}))
             session.detach.assert_called_once()

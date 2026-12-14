@@ -254,17 +254,21 @@ class WorkflowTests(unittest.TestCase):
         self.store.import_documents('empty-discount.xml',raw)
         self.assertEqual(self.store.invoices()[0]['state'],'ready')
         self.assertEqual(self.store.invoices()[0]['decision']['lines']['0']['code'],'A1')
-        real=raw.replace(b'<DscRcgGlobal>  </DscRcgGlobal>',b'<DscRcgGlobal><DRG_Item><ValorDR>10</ValorDR></DRG_Item></DscRcgGlobal>')
+        real=raw.replace(b'<DscRcgGlobal>  </DscRcgGlobal>',b'<DscRcgGlobal><DRG_Item><NroLinDR>1</NroLinDR><TpoMovDR>D</TpoMovDR><TpoDR>1</TpoDR><ValorDR>10</ValorDR><IndFactDR>1</IndFactDR></DRG_Item></DscRcgGlobal>')
+        real=real.replace(b'<MntNoGrv>100</MntNoGrv>',b'<MntNoGrv>90</MntNoGrv>').replace(b'<MntTotal>100</MntTotal>',b'<MntTotal>90</MntTotal>')
         self.store.import_documents('real-discount.xml',real.replace(b'<Nro>653',b'<Nro>654'))
-        self.assertEqual(self.store.invoices()[0]['state'],'manual')
+        key=self.store.invoices()[0]['key']
+        self.store.decide(key,{'mode':'credit','lines':{'0':{'kind':'article','code':'A1'}}})
+        self.assertEqual(self.store.invoices()[0]['state'],'ready')
+        self.assertEqual(self.store.invoices()[0]['plan']['lineas'][0]['totalEsperado'],'90.00')
 
-    def test_manual_purchases_can_be_checked_for_duplicates_without_becoming_loadable(self):
+    def test_unknown_vat_purchases_can_be_checked_before_choosing_treatment(self):
         buffer=io.BytesIO()
         with ZipFile(buffer,'w') as archive:
             for number in (625,626):
                 archive.writestr(f'{number}.xml',xml(number,indicator='16'))
         batch=self.store.import_documents('manual.zip',buffer.getvalue())
-        self.assertTrue(all(i['state']=='manual' and i['can_precheck'] for i in self.store.invoices()))
+        self.assertTrue(all(i['state']=='needs_review' and i['can_precheck'] for i in self.store.invoices()))
         def runner(payload,save,progress,cancelled):
             self.assertFalse(save)
             self.assertTrue(payload['duplicates_only'])
@@ -279,7 +283,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(jobs.list()[0]['status'],'finished')
         self.assertEqual(jobs.list()[0]['data']['done'],2)
         self.assertEqual({i['source']['numero']:i['state'] for i in self.store.invoices()},
-                         {'625':'existing','626':'manual'})
+                         {'625':'existing','626':'needs_review'})
         with self.assertRaises(ValueError):
             jobs.start('manual-save',save=True)
 
@@ -986,7 +990,10 @@ class WorkflowTests(unittest.TestCase):
         Store(self.directory)
         Store(self.directory)
         with self.store.connect() as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM migrations').fetchone()[0],3)
+            self.assertEqual(
+                [row[0] for row in db.execute('SELECT version FROM migrations ORDER BY version')],
+                [1, 2, 3, 4, 5],
+            )
             self.assertEqual(db.execute('SELECT count(*) FROM invoices').fetchone()[0],1)
         self.assertEqual(self.store.invoices()[0]['mode'],'credit')
 
