@@ -409,7 +409,7 @@ def group_plan_by_vat(lines):
     return result
 
 
-def apply_global_adjustments(source, lines):
+def apply_global_adjustments(source, lines, rounding_tolerance=Decimal('0')):
     """Distribuir ajustes por su IVA y conciliar con las bases fiscales finales."""
     adjustments=source.get('descuentosRecargosGlobales')
     if not adjustments:
@@ -457,7 +457,17 @@ def apply_global_adjustments(source, lines):
              '11':cents(totals.get('impuestoPercibido','0')),'12':cents(totals.get('suspenso','0'))}
     for key,line in groups.items():
         net=targets[key]
-        if abs(cents(amounts[key])-net)>Decimal('.02'):
+        computed=cents(amounts[key])
+        difference=abs(computed-net)
+        # Some UYU credit notes report the whole-peso amount as both the
+        # non-taxed base and the fiscal total, without a separate rounding line.
+        whole_peso_rounding=(
+            set(groups)=={'1'} and source['tipo']=='112' and source['moneda']=='UYU'
+            and net==computed.quantize(Decimal('1'),rounding=ROUND_HALF_UP)
+            and net==cents(totals['total'])==cents(totals.get('pagar',totals['total']))
+            and difference<=rounding_tolerance
+        )
+        if difference>Decimal('.02') and not whole_peso_rounding:
             raise SourceError('Los descuentos/recargos globales no reproducen la base XML de '+VAT_LABELS[key]+'.')
         tax=cents(net*VAT_RATES[key])
         line.update(netoPropuesto5Decimales=str(net.quantize(PRECISION)),
@@ -557,7 +567,7 @@ def preview_net_lines(source, invoice, expected_receiver, rounding_tolerance=Dec
     if grouped:
         result=group_plan_by_vat(result)
         if source.get('ajustesGlobales'):
-            applied_globals=apply_global_adjustments(source,result)
+            applied_globals=apply_global_adjustments(source,result,rounding_tolerance)
         if 'pagar' in source['totales'] and cents(source['totales']['pagar'])!=cents(source['totales']['total']):
             load_rounding=invoice.get('cargarRedondeo') is True or bool(invoice.get('destinoRedondeo')) or bool(source.get('ajustesGlobales')) or bool(candidate and candidate.get('obligatorio'))
             if not load_rounding and candidate and abs(cents(source['totales']['pagar'])-cents(source['totales']['total']))<=rounding_tolerance:
