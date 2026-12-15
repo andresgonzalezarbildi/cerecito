@@ -126,7 +126,7 @@ function renderResults() {
     const detail = [stage, item.error || application].filter(Boolean).join(' · ');
     for (const value of [state, item.date || prior?.date || movement?.date,
       item.supplier_name || item.concept_name || prior?.supplier_name || movement?.concept,
-      item.amount ? item.amount + ' ' + item.currency : '', item.account,
+      item.amount ? item.amount + ' ' + item.currency : '', item.account === 'Caja Principal' ? (item.cashbox || (prior ? 'Caja Principal' : 'Caja Administración')) : item.account,
       item.document_ids?.join(', ') || item.receipt_id || item.document_id || prior?.receipt_id || prior?.document_id,
       item.debit_id || prior?.debit_id, detail]) row.insertCell().textContent = value || '';
   }
@@ -242,7 +242,7 @@ function renderPlan() {
       concept.hidden = receipt;
       const code = receipt ? catalogCode(suppliers, supplier.value) : catalogCode(concepts, concept.value);
       action.textContent = receipt ? (cash ? 'Recibo en efectivo' : 'Recibo y débito bancario') :
-        (cash ? 'Egreso de Caja Principal' : 'Débito bancario sin recibo');
+        (cash ? 'Egreso de Caja Administración' : 'Débito bancario sin recibo');
       const unchanged = saved && (saved.operation || 'receipt') === operation.value &&
         code === (receipt ? saved.supplier : saved.concept_code) &&
         Number(amount.value) === Number(saved.amount) && currency.value === saved.currency &&
@@ -265,7 +265,7 @@ function renderPlan() {
       const bank = currency.value === 'UYU' ? 'ITAU CC Pesos' : 'ITAU CC USD';
       const accounts = operation.value === 'bank' ? [bank] :
         operation.value === 'cash' ? ['Caja Principal'] : ['Caja Principal', bank];
-      account.replaceChildren(...accounts.map(value => new Option(value)));
+      account.replaceChildren(...accounts.map(value => new Option(value === 'Caja Principal' ? 'Caja Administración' : value, value)));
       account.value = accounts.includes(preferred) ? preferred : accounts[accounts.length - 1];
       update();
     };

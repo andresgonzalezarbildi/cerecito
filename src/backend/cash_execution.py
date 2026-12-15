@@ -12,6 +12,7 @@ from cash_movements import folded, review_movements
 from chrome_connection import choose_page, connect_chrome
 from process_locks import process_lock
 from zeta_session import prepare_session
+from zeta_compras import administration_cashbox
 
 
 HOST = 'https://www.zetasoftware.com'
@@ -24,6 +25,8 @@ DEBIT = PREFIX + 'debitosbancarios'
 CASH_LIST = PREFIX + 'movimientoscaja'
 BANK_LIST = PREFIX + 'movimientosbancarios'
 CASH_EXPENSE = PREFIX + 'egresoscaja'
+ADMINISTRATION_CASHBOX = 'Caja Administración'
+PRINCIPAL_CASHBOX = 'Caja Principal'
 PAYMENT_EDIT_DELAY_MS = 400
 LINKED_DEBIT = '[id^="span_"][id*="DOCIDFP2_"]'
 PROMPT_TIMEOUT_MS = 8000
@@ -154,10 +157,16 @@ def add_receipt(page, day, plan, name, checkpoint):
     }""", arg=expected_supplier)
     field(page, '#DOCTOTAL', plan['amount'].replace('.', ','))
     page.wait_for_function('() => !gx.evt.processing && !gx.spa.isNavigating()')
+    cashbox = page.locator('#CAJAIDDOC')
+    expected_cashbox = plan['cashbox']
+    if expected_cashbox == ADMINISTRATION_CASHBOX:
+        cashbox.select_option(value=administration_cashbox(page))
+        page.wait_for_function('() => !gx.evt.processing && !gx.spa.isNavigating()')
     if (page.locator('#DOCFECHA1').input_value() != day or
             not supplier.input_value().startswith(plan['supplier'] + ' - ') or
             page.locator('#MNDIDDOC').input_value() != ('1' if plan['currency'] == 'UYU' else '2') or
-            page.locator('#CAJAIDDOC option:checked').inner_text().strip() != 'Caja Principal' or
+            (cashbox.input_value() != administration_cashbox(page) if expected_cashbox == ADMINISTRATION_CASHBOX
+             else folded(cashbox.locator('option:checked').inner_text()) != folded(expected_cashbox)) or
             local_amount(page.locator('#DOCTOTAL').input_value()) != Decimal(plan['amount'])):
         raise ReviewRequired('Zeta cambió los datos del alta. Revisá el formulario.')
     checkpoint('receipt_intent')
@@ -357,6 +366,12 @@ def execute_approved(store, movement_ids):
                         break
                 details = dict(item['review']['plan'], date=item['date'], sheet=item['sheet'], row=item['row'])
 
+                # An interrupted operation must be reconciled against the box used at its first save.
+                details['cashbox'] = (
+                    history[-1]['details'].get('cashbox', PRINCIPAL_CASHBOX) if history else
+                    ADMINISTRATION_CASHBOX if details['account'] == PRINCIPAL_CASHBOX else PRINCIPAL_CASHBOX
+                )
+
                 def checkpoint(action, **extra):
                     payload = dict(details, **extra)
                     with store.connect() as db:
@@ -427,6 +442,7 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
     bank = details['operation'] == 'bank'
     listing, form, doc_type = (BANK_LIST, DEBIT, '52') if bank else (CASH_LIST, CASH_EXPENSE, '42')
     account_column = 'CUENTANRO' if bank else 'CAJANOMDOC'
+    expected_account = details['account'] if bank else details['cashbox']
     currency = '1' if details['currency'] == 'UYU' else '2'
     currency_label = '$' if currency == '1' else 'U$S'
     concept = concepts.get(details.get('concept_code'))
@@ -449,7 +465,7 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
     rows = find()
     if details.get('grouped_fee'):
         related = [row for row in rows if row['DOCFECHA1'] == day and row['CMPIDDOC'] == doc_type
-                   and row[account_column] == details['account'] and row['MNDSIMDOC'] == currency_label
+                   and folded(row[account_column]) == folded(expected_account) and row['MNDSIMDOC'] == currency_label
                    and folded(row['DOCCONCEPTO']) == folded(description)]
         if related and not last:
             if (sum(local_amount(row['DOCTOTAL']) for row in related) == amount and
@@ -463,7 +479,7 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
     def matching(rows):
         return [row for row in rows if row['DOCID'] not in assigned_documents
                 and row['DOCFECHA1'] == day and row['CMPIDDOC'] == doc_type
-                and row[account_column] == details['account'] and row['MNDSIMDOC'] == currency_label
+                and folded(row[account_column]) == folded(expected_account) and row['MNDSIMDOC'] == currency_label
                 and row['DOCCONCEPTO'] == description and local_amount(row['DOCTOTAL']) == amount]
 
     candidates = matching(rows)
@@ -483,7 +499,6 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
             control.select_option(label=labels[0])
         else:
             page.locator('#MNDIDDOC').select_option(currency)
-            page.locator('#CAJAIDDOC').select_option(label='Caja Principal')
         page.wait_for_function('() => !gx.evt.processing && !gx.spa.isNavigating()')
         select_from_prompt(page, '#CONCEPTOIDDOC', 'conceptosgastosprompt', concept, lambda prompt:
                            prompt.get_by_text(concept, exact=True).locator('xpath=ancestor::tr[1]')
@@ -508,6 +523,13 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
             raise ReviewRequired('Zeta cambió el concepto del egreso.')
         if entered[:3] != [day, description, ''] or local_amount(entered[3]) != amount:
             raise ReviewRequired('Zeta cambió la fecha, descripción o importe del egreso.')
+        if not bank:
+            cashbox = page.locator('#CAJAIDDOC')
+            cashbox_code = administration_cashbox(page)
+            cashbox.select_option(value=cashbox_code)
+            page.wait_for_function('() => !gx.evt.processing && !gx.spa.isNavigating()')
+            if cashbox.input_value() != cashbox_code:
+                raise ReviewRequired('Zeta cambió la caja del egreso.')
         checkpoint('movement_intent')
         page.locator('#BTNTRN_ENTER').click()
         wait_path(page, listing)
@@ -518,7 +540,7 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
     if len(owned) != 1:
         raise ReviewRequired('No se identificó un único egreso con los datos aprobados.')
     row = owned[0]
-    if (row['DOCFECHA1'] != day or row['CMPIDDOC'] != doc_type or row[account_column] != details['account']
+    if (row['DOCFECHA1'] != day or row['CMPIDDOC'] != doc_type or folded(row[account_column]) != folded(expected_account)
             or row['MNDSIMDOC'] != currency_label or local_amount(row['DOCTOTAL']) != amount
             or row['DOCCONCEPTO'] != description):
         raise ReviewRequired('El egreso guardado no coincide con el plan aprobado.')
@@ -578,8 +600,8 @@ def run_payment(page, details, item_id, suppliers, checkpoint, last, saved_recei
     if len(owned) != 1:
         raise ReviewRequired('No se identificó un único recibo creado por Cerecito.')
     receipt = owned[0]
-    if receipt['CAJANOMDOC'] != 'Caja Principal':
-        raise ReviewRequired('El recibo no figura en Caja Principal.')
+    if folded(receipt['CAJANOMDOC']) != folded(details['cashbox']):
+        raise ReviewRequired('El recibo no figura en ' + details['cashbox'] + '.')
     receipt_id = receipt['DOCID']
     if not last or last == 'receipt_intent':
         checkpoint('receipt_saved', receipt_id=receipt_id)
