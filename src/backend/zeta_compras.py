@@ -3,6 +3,8 @@
 from runtime_paths import DATA_DIR, CODE_DIR, APP_DIR, APP_URL, company_rut, control_value, category_provider_rut
 import argparse
 import json
+import re
+import unicodedata
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
@@ -276,6 +278,22 @@ def select_supplier_exact(page, supplier, *, confirm_supplier=None):
                'Proveedor seleccionado distinto al correlacionado.')
 
 
+def administration_cashbox(page):
+    options = page.locator('#CAJAIDDOC option:not(:disabled)').evaluate_all(
+        'options => options.map(o => ({value: o.value, text: o.textContent.trim()}))'
+    )
+    matches = []
+    for option in options:
+        label = unicodedata.normalize('NFD', option['text'].casefold())
+        label = ''.join(char for char in label if not unicodedata.combining(char))
+        label = re.sub(r'^\s*\d+\s*[-–—.:) ]\s*', '', label)
+        if ' '.join(label.split()) in {'caja administracion', 'administracion'} and option['value'] not in {'', '0'}:
+            matches.append(option['value'])
+    if len(matches) != 1:
+        raise RuntimeError('Caja Administración no está disponible o es ambigua en el selector de cajas de Zeta.')
+    return matches[0]
+
+
 def prepare_header(page, invoice, form='Compra Crédito', *, confirm_supplier=None):
     codes={'Compra Crédito':'21','Compra Crédito Gastos':'26','Compra Contado':'23','Compra Contado Gastos':'28',
            'Nota de Crédito Compra':'22','Nota de Crédito Compra Gastos':'27'}
@@ -332,10 +350,9 @@ def prepare_header(page, invoice, form='Compra Crédito', *, confirm_supplier=No
     fields=[('#DOCSERIE',c['serie']),('#DOCNUMERO',c['numero']),
                            ('#DOCFECHA1',date.fromisoformat(c['fecha']).strftime('%d/%m/%y')),
                            ('#MNDIDDOC',currency_code),('#CENIDDOC',center_code)]
-    if form.startswith('Compra Contado'):
-        cashbox=page.locator('#CAJAIDDOC').input_value()
-        if cashbox in {'','0'}:raise RuntimeError('Zeta no tiene una caja seleccionada para contado.')
-        fields.append(('#CAJAIDDOC',cashbox))
+    cashbox = administration_cashbox(page) if form.startswith('Compra Contado') else None
+    if cashbox is not None:
+        fields.append(('#CAJAIDDOC', cashbox))
     if currency_code=='2':
         rate=Decimal(c.get('tipoCambio') or '0')
         if not rate.is_finite() or rate<=0:raise RuntimeError('Falta cotizacion original del XML.')
@@ -347,6 +364,8 @@ def prepare_header(page, invoice, form='Compra Crédito', *, confirm_supplier=No
     # Elegir proveedor puede traer defaults: prevalecen los datos correlacionados.
     for selector,value in fields:set_control(page,selector,value)
     set_control(page,'#CMPIDDOC',codes[form])
+    if cashbox is not None and page.locator('#CAJAIDDOC').input_value() != cashbox:
+        raise RuntimeError('Zeta cambió la Caja Administración después de completar la cabecera.')
     if form=='Compra Crédito' and (page.locator('#DEPIDDOCORIGEN').input_value()!='0' or page.locator('#DEPIDDOCDESTINO').input_value()!='1'):
         raise RuntimeError('Depósitos distintos de los observados: no se inventan valores.')
     if page.locator('#DOCNUMERO').input_value()!=c['numero'] or page.locator('#DOCSERIE').input_value()!=c['serie']:
