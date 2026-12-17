@@ -345,21 +345,7 @@ $('import').onchange=()=>action(async()=>{if(!$('import').files[0])return;await 
 function setup(){const c=state.settings.company||{};for(const name of ['name','rut','tolerance'])if(c[name])$('setupForm').elements[name].value=c[name];for(const name of ['numero','serie','proveedor','nombre'])$('setupForm').elements[name].value=c.control?.[name]||'';$('dataPath').textContent='Carpeta de datos: '+state.data_dir;const folder=$('setupForm').elements.dataDirectory;folder.value=state.data_dir;folder.disabled=!!state.settings.company;$('setup').showModal();}
 $('settings').onclick=setup;$('closeSetup').onclick=()=>$('setup').close();$('setupForm').onsubmit=e=>{e.preventDefault();action(async()=>{const f=new FormData(e.target);if(f.get('dataDirectory')&&f.get('dataDirectory')!==state.data_dir){await api('data-dir',{directory:f.get('dataDirectory')});await refresh();}await api('configure',{name:f.get('name'),rut:f.get('rut'),tolerance:f.get('tolerance'),control:Object.fromEntries(['numero','serie','proveedor','nombre'].map(k=>[k,f.get(k)]))});await refresh();$('notice').textContent='Empresa guardada. Importá sus maestros para empezar.';});};
 $('catalogFile').onchange=()=>action(async()=>{preview=(await api('catalog/preview',await fileData($('catalogFile').files[0]))).rows;$('catalogPreview').innerHTML=`<p>${preview.length} registros. Las decisiones se conservan.</p><pre>${esc(JSON.stringify(preview.slice(0,5),null,2))}</pre><button id="commitCatalog">Confirmar importación</button>`;$('commitCatalog').onclick=()=>action(async()=>{await api('catalog/import',{rows:preview});$('catalogPreview').textContent='Catálogo importado.';await refresh();});});$('chrome').onclick=()=>action(async()=>{await api('chrome',{});$('notice').textContent='Abriendo Chrome de Zeta…';});
-action(async () => {
-  await refresh();
-  if (!state.settings.company) {
-    setup();
-    return;
-  }
-  const key = new URLSearchParams(location.search).get('reviewInvoice');
-  if (!key) return;
-  const invoice = state.invoices.find(item => item.key === key);
-  if (invoice && ['ready', 'needs_review', 'manual'].includes(invoice.state)) {
-    openReview(invoice.state === 'ready' ? 'ready' : 'pending', key);
-  } else {
-    $('notice').textContent = 'El CFE ya no está disponible para revisar en el lote activo.';
-  }
-});
+action(async()=>{await refresh();if(!state.settings.company)setup();});
 let pollingJobs=false;
 async function pollJobs(){
   if(pollingJobs||!state)return;

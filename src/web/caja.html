@@ -69,13 +69,11 @@
       </table>
       </div>
     </section>
-    <section aria-labelledby="cash-audit-heading" id="control-zip">
+    <section aria-labelledby="cash-audit-heading">
       <h2 id="cash-audit-heading">Conciliación con Zeta</h2>
-      <label>Controlar ZIP del mes <input id="cash-audit-zip" type="file" accept=".zip"></label>
-      <p>El control cruza el ZIP con la planilla de Caja y bancos importada y los CFE del lote activo.</p>
+      <p>Compara los movimientos aprobados con los recibos y egresos de Zeta.</p>
       <button type="button" id="cash-audit">Descargar Excel y conciliar</button>
       <p id="cash-audit-status" role="status"></p>
-      <p id="cash-audit-action-status" role="status"></p>
       <div id="cash-audit-report" hidden class="catalog-table">
         <label>Mostrar
           <select id="cash-audit-filter">
@@ -88,7 +86,7 @@
           </select>
         </label>
         <table>
-          <thead><tr><th>Estado</th><th>Fecha y origen</th><th>Proveedor o concepto</th><th>Cuenta</th><th>Importe</th><th>Comprobantes Zeta</th><th>Detalle</th><th id="cash-audit-decisions" hidden>Decisión</th></tr></thead>
+          <thead><tr><th>Estado</th><th>Fecha y origen</th><th>Proveedor o concepto</th><th>Cuenta</th><th>Importe</th><th>Comprobantes Zeta</th><th>Detalle</th></tr></thead>
           <tbody id="cash-audit-rows"></tbody>
         </table>
       </div>

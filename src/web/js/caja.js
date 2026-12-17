@@ -17,14 +17,12 @@ const batchStatus = document.querySelector('#cash-batch-status');
 const auditButton = document.querySelector('#cash-audit');
 const auditStatus = document.querySelector('#cash-audit-status');
 const auditFilter = document.querySelector('#cash-audit-filter');
-const auditZipFile = document.querySelector('#cash-audit-zip');
 let token;
 let data;
 let executing = false;
 let lastBatch;
 let auditing = false;
 let auditRows = [];
-let zipAudit = null;
 
 function setCatalogOptions(list, entries) {
   const labels = new Map(entries.map(({code, name}) => [String(code), name ? name + ' · ' + code : String(code)]));
@@ -73,7 +71,6 @@ function updateZetaButtons() {
   const busy = zetaBusy() || !data;
   executeButton.disabled = busy || (approvedIds().length === 0 && pendingFeeIds().length === 0);
   auditButton.disabled = busy;
-  auditZipFile.disabled = busy;
 }
 
 function renderResults() {
@@ -523,7 +520,6 @@ executeButton.addEventListener('click', () => executeSelected(approvedIds(), pen
 function renderAuditRows() {
   const body = document.querySelector('#cash-audit-rows');
   body.replaceChildren();
-  document.querySelector('#cash-audit-decisions').hidden = !zipAudit;
   for (const item of auditRows) {
     if (auditFilter.value === 'issues' && item.status === 'Bien') continue;
     if (!['all', 'issues'].includes(auditFilter.value) && auditFilter.value !== item.status) continue;
@@ -531,47 +527,6 @@ function renderAuditRows() {
     for (const value of [item.status, item.date + ' · ' + item.source, item.name, item.account,
       item.amount + ' ' + item.currency, item.documents.join(', '), item.detail]) {
       row.insertCell().textContent = value;
-    }
-    if (!zipAudit) continue;
-    const cell = row.insertCell();
-    if (item.status === 'Bien') continue;
-    const choice = zipAudit.decisions[item.key];
-    if (choice) {
-      cell.append({leave: 'Se deja así', correct: 'Enviado a revisión en Zeta', load: 'Verificado en Zeta'}[choice] + ' ');
-    }
-    if (choice === 'load') continue;
-    const buttons = [['Corregir en Zeta', 'correct'], ['Dejar así', 'leave']];
-    if (item.expected_movement) buttons.unshift(['Cargar faltante', 'load']);
-    if (item.needs_plan || item.invoice_key && item.status === 'Faltante') {
-      const link = document.createElement('a');
-      link.href = item.needs_plan ? '#plan-heading' : '/?reviewInvoice=' + encodeURIComponent(item.invoice_key);
-      link.textContent = item.needs_plan ? 'Revisar plan' : 'Revisar CFE';
-      cell.append(link, ' ');
-    }
-    for (const [label, action] of buttons) {
-      const button = document.createElement('button');
-      button.textContent = label;
-      button.disabled = zetaBusy() || choice === action && action === 'leave';
-      button.addEventListener('click', async () => {
-        if (zetaBusy()) return;
-        if (action === 'load' && !window.confirm('¿Verificar y cargar este movimiento en Zeta?')) return;
-        auditing = true;
-        updateZetaButtons();
-        renderAuditRows();
-        try {
-          const result = await request('audit-zip-decision', {audit_id: zipAudit.audit_id, key: item.key, choice: action});
-          zipAudit.decisions[item.key] = result.choice;
-          document.querySelector('#cash-audit-action-status').textContent = result.message;
-          if (action === 'load') await refresh();
-        } catch (error) {
-          document.querySelector('#cash-audit-action-status').textContent = error.message;
-        } finally {
-          auditing = false;
-          updateZetaButtons();
-          renderAuditRows();
-        }
-      });
-      cell.append(button, ' ');
     }
   }
 }
@@ -582,35 +537,12 @@ function showAudit(result) {
   for (const item of auditRows) counts.set(item.status, (counts.get(item.status) || 0) + 1);
   const summary = ['Bien', 'Mal cargado', 'Faltante', 'Posible duplicado', 'Revisar']
     .map(label => label + ' ' + (counts.get(label) || 0)).join(' · ');
-  const sources = result.sources ?
-    ' · ' + result.sources.movements + ' movimientos de origen · ' + result.sources.invoices + ' CFE del lote activo' : '';
-  auditStatus.textContent = result.start + ' a ' + result.end + ' · ' + summary + sources;
+  auditStatus.textContent = result.start + ' a ' + result.end + ' · ' + summary;
   document.querySelector('#cash-audit-report').hidden = false;
-  document.querySelector('#cash-audit-action-status').textContent = '';
   auditFilter.value = 'issues';
 }
 
 auditFilter.addEventListener('change', renderAuditRows);
-auditZipFile.addEventListener('change', async () => {
-  const file = auditZipFile.files[0];
-  if (!file || zetaBusy()) return;
-  auditing = true;
-  updateZetaButtons();
-  zipAudit = null;
-  document.querySelector('#cash-audit-report').hidden = true;
-  auditStatus.textContent = 'Comparando los cuatro reportes del ZIP…';
-  try {
-    zipAudit = await request('audit-zip', {content: await readFileContent(file)});
-    showAudit(zipAudit);
-  } catch (error) {
-    auditStatus.textContent = error.message;
-  } finally {
-    auditZipFile.value = '';
-    auditing = false;
-    updateZetaButtons();
-    if (zipAudit) renderAuditRows();
-  }
-});
 auditButton.addEventListener('click', async () => {
   if (zetaBusy()) return;
   auditing = true;
@@ -620,7 +552,6 @@ auditButton.addEventListener('click', async () => {
   auditStatus.textContent = 'Descargando recibos, caja y banco de Zeta y verificando los movimientos…';
   try {
     const result = await request('audit', {});
-    zipAudit = null;
     showAudit(result);
     renderAuditRows();
     const {start, end, archive} = result;

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cerecito · Control de Zeta</title>
+  <link rel="icon" href="assets/icons/favicon.ico">
+  <link rel="stylesheet" href="css/workflow.css">
+  <script src="js/control-zeta.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <a class="brand" href="/" aria-label="Cerecito, inicio"><span class="brand-mark">🍒</span><span>Cerecito</span></a>
+    <h1 class="page-heading">Control de Zeta</h1>
+  </header>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <nav class="toolbar" aria-label="Navegación principal">
+        <button type="button" onclick="location.href='/'">Compras</button>
+        <button type="button" onclick="location.href='caja.html'">Caja y bancos</button>
+        <button type="button" class="nav-active" aria-current="page">Controlar ZIP de Zeta</button>
+      </nav>
+    </aside>
+    <main>
+      <form class="card batch-overview" id="zeta-control">
+        <label for="zeta-zip">ZIP de reportes de Zeta</label>
+        <input id="zeta-zip" name="zip" type="file" accept=".zip" required>
+        <p class="muted">Se compara con la planilla de Caja y bancos importada y los CFE del lote activo.</p>
+        <button class="primary" type="submit">Descargar Excel de diferencias</button>
+        <p role="status" id="notice"></p>
+      </form>
+    </main>
+  </div>
+</body>
+</html>

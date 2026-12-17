@@ -2,30 +2,25 @@
 from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import date
-from hashlib import sha256
 from io import BytesIO
-import json
 import re
+from textwrap import wrap
 from zipfile import BadZipFile, ZipFile
 
-from playwright.sync_api import sync_playwright
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 
-from cash_audit import EXPORTS, open_export_listing, read_export
-from cash_execution import ZETA_TIMEOUT_MS, ReviewRequired, execute_approved, execution_events, filtered_rows
+from cash_audit import EXPORTS, read_export
+from cash_execution import execution_events
 from cash_movements import BANK_ACCOUNTS, folded, review_movements
-from chrome_connection import choose_page, connect_chrome
 from conciliar import amount, cfe_kind, credit_kind, currency, match_zeta, number, read_excel, supplier_match
 from process_locks import process_lock
 from zeta_export import validate_export
-from zeta_session import PURCHASES
 
 
 REPORTS = {op: label for op, (_, label, _) in EXPORTS.items()} | {'purchase': 'Compras'}
 KINDS = {'receipt': 'recibo de pago', 'cash': 'egreso de caja', 'bank': 'egreso bancario'}
-
-
-def digest(value):
-    return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def read_zip(content):
@@ -63,27 +58,29 @@ def read_zip(content):
     return start, end, reports
 
 
-def references(op, candidates):
-    rows = candidates[:8]
-    if op == 'purchase':
-        refs = [f"{row['serie'] + '/' if row['serie'] else ''}{row['numero']} · {row['origen']}" for row in rows]
-    else:
-        refs = [f"{'Nº ' + row['number'] + ' · ' if row['number'] else ''}fila {row['row']}" for row in rows]
-    if len(candidates) > len(rows):
-        refs.append(f'{len(candidates) - len(rows)} filas más')
-    return refs
+def zeta_movements(op, candidates):
+    movements = []
+    for row in candidates:
+        if op == 'purchase':
+            reference = '/'.join(part for part in (row['serie'], row['numero']) if part)
+            movements.append(dict(reference=f"{reference} · {row['origen']}", date=row['fecha'],
+                                  name=row['nombre'], amount=row['total'], currency=row['moneda']))
+        else:
+            reference = f"Nº {row['number']} · " if row['number'] else ''
+            movements.append(dict(reference=f"{REPORTS[op]} · {reference}fila {row['row']}", date=row['date'],
+                                  name=row['identity'], amount=row['amount'], currency=row['currency']))
+    return movements
 
 
 def outcome(row, status, detail, candidates=()):
-    return dict(row, status=status, detail=detail, documents=references(row['report'], candidates))
+    return dict(row, status=status, detail=detail, zeta=zeta_movements(row['report'], candidates))
 
 
 def purchase_result(invoice, reports):
     source, payload = invoice['source'], invoice['payload']
-    row = dict(key='purchase:' + invoice['key'], report='purchase', date=source['fecha'],
-               name=source['nombre'], account='', amount=str(source['totales']['total']),
-               currency=currency(source['moneda']), source=f"{source['serie']}/{source['numero']}",
-               query=source['numero'], invoice_key=invoice['key'])
+    row = dict(report='purchase', date=source['fecha'], name=source['nombre'], account='',
+               amount=source['totales']['total'], currency=currency(source['moneda']),
+               source=f"CFE {source['serie']}/{source['numero']} · RUT {source['rut']}")
     ranked = [(candidate, *match_zeta(payload, candidate)) for candidate in reports
               if candidate['numero'] in (number(source['numero']), '0')]
     matches = [(candidate, reason) for candidate, strength, reason in ranked if strength != 'diferente']
@@ -93,7 +90,7 @@ def purchase_result(invoice, reports):
         return outcome(row, 'Posible duplicado', 'Hay varias compras con el mismo proveedor y número.',
                        [candidate for candidate, _ in same])
     if len(same) == 1:
-        candidate, reason = same[0]
+        candidate, _ = same[0]
         mismatch = []
         expected_kind = cfe_kind(source['tipo'])
         recorded_kind = credit_kind(candidate['tipo'])
@@ -106,7 +103,7 @@ def purchase_result(invoice, reports):
         if row['date'] != candidate['fecha']:
             mismatch.append(f"fecha en Zeta {candidate['fecha']}")
         if mismatch:
-            return outcome(dict(row, zeta_date=candidate['fecha']), 'Mal cargado',
+            return outcome(row, 'Mal cargado',
                            'Coinciden proveedor y número. Difiere ' + ', '.join(mismatch) + '.', [candidate])
         if len(matches) == 1 and expected_kind and recorded_kind:
             return outcome(row, 'Bien', 'Coinciden los campos disponibles en el ZIP.', [candidate])
@@ -126,10 +123,8 @@ def movement_result(item, reports, catalog, completed):
     supplier = catalog.get(('supplier', plan.get('supplier'))) if plan else None
     concept = catalog.get(('concept', plan.get('concept_code'))) if plan else None
     identity = supplier if op == 'receipt' else account if op == 'bank' else concept
-    query = supplier if op == 'receipt' else plan.get('description', item['concept']) if plan else item['concept']
-    row = dict(key='cash:' + item['id'], report=op, date=item['date'], name=supplier or item['concept'],
-               account=account, amount=str(amount_value), currency=ccy, query=query or '',
-               source=f"{item['sheet']} · fila {item['row']}")
+    row = dict(report=op, date=item['date'], name=item['concept'], account=account,
+               amount=amount_value, currency=ccy, source=f"{item['sheet']} · fila {item['row']}")
     kind = KINDS[op]
     if item['direction'] == 'in':
         kind = kind.replace('egreso', 'ingreso', 1)
@@ -145,11 +140,12 @@ def movement_result(item, reports, catalog, completed):
                     entry['kind'] == KINDS['bank'] and entry['identity'] == folded(account) and
                     entry['currency'] == ccy and entry['amount'] == amount_value]
             if len(bank) != 1:
-                return outcome(row, 'Revisar', 'El recibo figura en el ZIP. Revisá en Zeta el débito vinculado.', exact)
+                issue = outcome(row, 'Revisar', 'El recibo figura en el ZIP. Revisá en Zeta el débito vinculado.', exact)
+                issue['zeta'].extend(zeta_movements('bank', bank))
+                return issue
         return outcome(dict(row, export_row=exact[0]['row']), 'Bien',
                        'Coinciden los campos disponibles en el ZIP.', exact)
     if not plan or not identity:
-        row['needs_plan'] = not plan and item['review'].get('group', item['group']) in {'review', 'supplier', 'other'}
         possible = [entry for entry in same_day if entry['currency'] == ccy and entry['amount'] == amount_value]
         if possible:
             return outcome(row, 'Revisar', 'Coinciden fecha e importe. Revisá la cuenta o el concepto en Zeta.', possible)
@@ -172,13 +168,10 @@ def movement_result(item, reports, catalog, completed):
                     and entry['amount'] == amount_value
                     and 0 < abs((date.fromisoformat(entry['date']) - issued).days) <= 3]
     if nearby_dates:
-        target = dict(row, zeta_date=nearby_dates[0]['date']) if len(nearby_dates) == 1 else row
-        return outcome(target, 'Revisar', 'Hay comprobantes del mismo importe con una fecha cercana.', nearby_dates)
+        return outcome(row, 'Revisar', 'Hay comprobantes del mismo importe con una fecha cercana.', nearby_dates)
     if (item['marked_green'] or (plan.get('individual_fee') and item.get('colors'))
             or item['id'] in completed or item['review'].get('skipped')):
         return outcome(row, 'Revisar', 'Sin coincidencia en el ZIP. La planilla o el historial requiere revisión en Zeta.')
-    if item['date'] <= date.today().isoformat():
-        row['expected_movement'] = {key: item[key] for key in ('id', 'date', 'review')}
     return outcome(row, 'Faltante', 'Sin coincidencia en el reporte correspondiente del ZIP.')
 
 
@@ -195,15 +188,11 @@ def possible_duplicates(reports):
                 key = (entry['date'], entry['identity'], entry['kind'], entry['currency'],
                        str(entry['amount']), entry['description'])
             grouped[key].append(entry)
-        for key, matches in grouped.items():
+        for matches in grouped.values():
             if len(matches) < 2:
                 continue
-            sample = matches[0]
-            purchase = op == 'purchase'
-            row = dict(key='duplicate:' + digest((op, key)), report=op, date=key[0], name=key[1],
-                       amount=sample['total'] if purchase else str(sample['amount']),
-                       currency=sample['moneda'] if purchase else sample['currency'], account='',
-                       query=sample['numero'] if purchase else '', source=REPORTS[op] + ' de Zeta')
+            row = dict(report=op, date='', name='', amount=None, currency='', account='',
+                       source=REPORTS[op] + ' de Zeta')
             yield outcome(row, 'Posible duplicado',
                           f'{len(matches)} filas tienen los mismos campos en el ZIP. Confirmá si son operaciones distintas.',
                           matches)
@@ -232,67 +221,75 @@ def audit_zip(store, content):
         for row in rows:
             if 'export_row' in row and claimed[row['report'], row['export_row']] > 1:
                 row.update(status='Posible duplicado', detail='La fila del ZIP coincide con más de un movimiento local.')
+        checked = Counter(row['report'] for row in rows)
         rows.extend(possible_duplicates(reports))
-        rows.sort(key=lambda row: (row['status'] == 'Bien', row['date'], row['key']))
-        audit_id = digest([sha256(content).hexdigest(), rows])
-        report = dict(rows=rows, start=start, end=end, audit_id=audit_id,
-                      sources=dict(movements=len(movements), invoices=len(invoices)))
-        with store.connect() as db:
-            events = [json.loads(event['details']) for event in db.execute(
-                "SELECT details FROM cash_events WHERE company=? AND movement_id=? "
-                "AND action='zip_audit_decision' ORDER BY rowid", (company, audit_id))]
-            if not db.execute("SELECT 1 FROM cash_events WHERE company=? AND movement_id=? AND action='zip_audit'",
-                              (company, audit_id)).fetchone():
-                db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'zip_audit',?)",
-                           (company, audit_id, json.dumps(report, ensure_ascii=False)))
-        report['decisions'] = {event['key']: event['choice'] for event in events}
-    return report
+    return start, end, rows, checked
 
 
-def decide_zip_issue(store, audit_id, key, choice):
-    if choice not in {'leave', 'correct', 'load'}:
-        raise ValueError('Elegí qué hacer con la diferencia.')
-    company = store.company()
-    with store.connect() as db:
-        record = db.execute("SELECT details FROM cash_events WHERE company=? AND movement_id=? AND action='zip_audit'",
-                            (company, audit_id)).fetchone()
-    if not record:
-        raise ValueError('Volvé a comparar el ZIP antes de corregir.')
-    item = next((row for row in json.loads(record['details'])['rows'] if row['key'] == key), None)
-    if not item or item['status'] == 'Bien':
-        raise ValueError('No se encontró la diferencia en este control.')
-    if choice == 'load':
-        expected = item.get('expected_movement')
-        if not expected:
-            raise ValueError('Revisá el comprobante en Zeta antes de cargarlo.')
-        execution = execute_approved(store, [expected['id']], expected_movement=expected)
-        if execution.get('error') or execution.get('requires_review'):
-            raise ValueError(execution.get('error') or 'Zeta requiere revisar este movimiento antes de completar la carga.')
-        if not any(event['movement_id'] == expected['id'] and event['action'] == 'verified'
-                   for event in execution_events(store, company)):
-            raise ValueError('La carga quedó pendiente de verificar en Zeta.')
-        message = 'Movimiento verificado en Zeta.'
-    elif choice == 'correct':
-        listing = PURCHASES if item['report'] == 'purchase' else EXPORTS[item['report']][0]
-        config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
-        with process_lock(store.directory / 'estado/bot.lock'):
-            store.assert_idle()
-            with sync_playwright() as pw:
-                endpoint = config.get('chrome', {}).get('endpoint') or 'http://127.0.0.1:9223'
-                page = choose_page(connect_chrome(pw, config, endpoint=endpoint), config)
-                page.set_default_timeout(ZETA_TIMEOUT_MS)
-                open_export_listing(page, listing, REPORTS[item['report']], config, company)
-                day = date.fromisoformat(item.get('zeta_date') or item['date']).strftime('%d/%m/%y')
-                try:
-                    filtered_rows(page, listing, day, item['query'], ['DOCID'])
-                except ReviewRequired:
-                    # Dejar abierta la lista filtrada aunque tenga varias páginas.
-                    pass
-                page.bring_to_front()
-        message = 'Listado abierto en Zeta para revisar y corregir.'
-    else:
-        message = 'Decisión guardada.'
-    with store.connect() as db:
-        db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'zip_audit_decision',?)",
-                   (company, audit_id, json.dumps(dict(key=key, choice=choice))))
-    return dict(choice=choice, message=message)
+def audit_workbook(store, content):
+    start, end, rows, checked = audit_zip(store, content)
+    workbook = Workbook()
+    workbook.remove(workbook.active)
+    headings = ('Tipo de error', 'Referencia de origen', 'Fecha de origen', 'Movimiento de origen',
+                'Cuenta de origen', 'Importe de origen', 'Moneda', 'Referencia en Zeta', 'Fecha en Zeta',
+                'Movimiento en Zeta', 'Importe en Zeta', 'Moneda', 'Detalle')
+    widths = (23, 31, 15, 34, 22, 19, 10, 29, 15, 33, 18, 10, 64)
+    header_fill = PatternFill('solid', fgColor='205D4B')
+    group_fill = PatternFill('solid', fgColor='EAF3ED')
+    for op in ('cash', 'bank', 'purchase', 'receipt'):
+        sheet = workbook.create_sheet(REPORTS[op])
+        sheet.sheet_properties.outlinePr.summaryBelow = False
+        sheet.sheet_view.showGridLines = False
+        sheet.freeze_panes = 'C4'
+        sheet.append([REPORTS[op], f'{start} a {end}'])
+        sheet.append(['Expandí cada tipo de error con el signo +.',
+                      f'Origen comparado · {checked[op]} movimientos' if checked[op]
+                      else 'Sin movimientos de origen para comparar.'])
+        sheet.append(headings)
+        sheet['A1'].font = Font(bold=True, size=14, color='205D4B')
+        for column, width in enumerate(widths, 1):
+            sheet.column_dimensions[get_column_letter(column)].width = width
+        for cell in sheet[3]:
+            cell.fill = header_fill
+            cell.font = Font(bold=True, color='FFFFFF')
+        issues = [row for row in rows if row['report'] == op and row['status'] != 'Bien']
+        if not issues:
+            sheet.append(['Sin diferencias detectadas' if checked[op] else 'Sin posibles duplicados en el ZIP'])
+        for status in ('Faltante', 'Mal cargado', 'Posible duplicado', 'Revisar'):
+            cases = [row for row in issues if row['status'] == status]
+            if not cases:
+                continue
+            sheet.append([status, f'{len(cases)} caso' if len(cases) == 1 else f'{len(cases)} casos'])
+            heading_row = sheet.max_row
+            for cell in sheet[heading_row]:
+                cell.fill = group_fill
+                cell.font = Font(bold=True, color='205D4B')
+            for case in sorted(cases, key=lambda row: (row['date'], row['source'], row['name'])):
+                for movement in case['zeta'] or [{}]:
+                    append_issue(sheet, case, movement)
+            sheet.row_dimensions.group(heading_row + 1, sheet.max_row, outline_level=1, hidden=True)
+            sheet.row_dimensions[heading_row].collapsed = True
+    output = BytesIO()
+    workbook.save(output)
+    return f'Control-Zeta-{start[:7]}.xlsx', output.getvalue()
+
+
+def append_issue(sheet, case, movement):
+    sheet.append([case['status'], case['source'], date.fromisoformat(case['date']) if case['date'] else None,
+                  case['name'], case['account'], amount(case['amount']), case['currency'],
+                  movement.get('reference'), date.fromisoformat(movement['date']) if movement.get('date') else None,
+                  movement.get('name'), amount(movement.get('amount')), movement.get('currency'), case['detail']])
+    cells = sheet[sheet.max_row]
+    for cell in cells:
+        # Los textos de las planillas se escriben como texto, incluso si empiezan con "=".
+        if isinstance(cell.value, str):
+            cell.data_type = 's'
+    for index in (2, 8):
+        cells[index].number_format = 'dd/mm/yyyy'
+    for index in (5, 10):
+        cells[index].number_format = '#,##0.00;[Red]-#,##0.00'
+    for index in (1, 3, 7, 9, 12):
+        cells[index].alignment = Alignment(wrap_text=True, vertical='top')
+    line_count = max(len(wrap(str(cells[index].value or ''), width=width))
+                     for index, width in ((1, 28), (3, 31), (7, 26), (9, 30), (12, 58)))
+    sheet.row_dimensions[sheet.max_row].height = max(18, 14 * line_count + 5)

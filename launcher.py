@@ -97,6 +97,16 @@ class Handler(SimpleHTTPRequestHandler):
                 result=store.import_documents(data['filename'],base64.b64decode(data['content'],validate=True))
                 if any(i['can_precheck'] for i in store.invoices()):
                     result['job']=jobs.start(secrets.token_urlsafe(20),precheck=True)
+            elif path=='/api/zeta/control':
+                from cash_zip_audit import audit_workbook
+                filename, body=audit_workbook(store,base64.b64decode(data['content'],validate=True))
+                self.send_response(200)
+                self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                self.send_header('Content-Disposition',f'attachment; filename="{filename}"')
+                self.send_header('Content-Length',str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             elif path.startswith('/api/cash/'):
                 from cash_movements import approve_bank_fee, approve_plan, defer_movement, import_movements, marked_workbook, review_movements, save_review
                 from cash_execution import execute_approved, execution_events
@@ -132,12 +142,6 @@ class Handler(SimpleHTTPRequestHandler):
                 elif action=='audit':
                     from cash_audit import audit_cash
                     result=audit_cash(store)
-                elif action=='audit-zip':
-                    from cash_zip_audit import audit_zip
-                    result=audit_zip(store,base64.b64decode(data['content'],validate=True))
-                elif action=='audit-zip-decision':
-                    from cash_zip_audit import decide_zip_issue
-                    result=decide_zip_issue(store,data['audit_id'],data['key'],data['choice'])
                 elif action in {'review','approve','defer','approve-fee'}:
                     with process_lock(store.directory/'estado/bot.lock'):
                         if action=='review':result=save_review(store,data)
