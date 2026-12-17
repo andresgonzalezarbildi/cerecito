@@ -11,21 +11,17 @@ const planStatus = document.querySelector('#plan-status');
 const planOrder = document.querySelector('#plan-order');
 const executeButton = document.querySelector('#cash-execute');
 const downloadButton = document.querySelector('#cash-download');
-const monthlyDownloadButton = document.querySelector('#cash-download-month');
-const monthlyDownloadStatus = document.querySelector('#cash-download-month-status');
 const resultScope = document.querySelector('#cash-result-scope');
 const resultOrder = document.querySelector('#cash-result-order');
 const batchStatus = document.querySelector('#cash-batch-status');
 const auditButton = document.querySelector('#cash-audit');
 const auditStatus = document.querySelector('#cash-audit-status');
 const auditFilter = document.querySelector('#cash-audit-filter');
-const loadFeesButton = document.querySelector('#cash-load-fees');
 let token;
 let data;
 let executing = false;
 let lastBatch;
 let auditing = false;
-let exporting = false;
 let auditRows = [];
 
 function setCatalogOptions(list, entries) {
@@ -53,32 +49,28 @@ function catalogCode(list, value) {
 
 function approvedIds() {
   const completed = new Set(data.execution.filter(event => ['verified', 'recorded_review'].includes(event.action)).map(event => event.movement_id));
-  const covered = new Set(data.covered_fee_rows || []);
   return data.movements.filter(item => item.review.plan && !item.review.skipped && !completed.has(item.id) &&
-    !item.fee_group && !item.marked_green &&
-    !(item.review.plan.individual_fee && (item.colors?.length || covered.has(item.id)))).map(item => item.id);
+    !item.fee_group && !item.marked_green && !item.individual_bank_fee && !item.review.plan.individual_fee)
+    .map(item => item.id);
 }
 
-function pendingFees() {
+function pendingFeeIds() {
   const completed = new Set(data.execution.filter(event =>
     ['verified', 'recorded_review'].includes(event.action)).map(event => event.movement_id));
   const covered = new Set(data.covered_fee_rows || []);
-  return data.movements.filter(item => item.group === 'bank_fee' && !item.fee_group &&
-    !item.review.skipped && !item.colors?.length && !covered.has(item.id) && !completed.has(item.id));
+  return data.movements.filter(item => (item.individual_bank_fee || item.review.plan?.individual_fee) &&
+    !item.review.skipped && !item.colors?.length && !covered.has(item.id) && !completed.has(item.id))
+    .map(item => item.id);
 }
 
 function zetaBusy() {
-  return executing || auditing || exporting;
+  return executing || auditing;
 }
 
 function updateZetaButtons() {
   const busy = zetaBusy() || !data;
-  executeButton.disabled = busy || approvedIds().length === 0;
+  executeButton.disabled = busy || (approvedIds().length === 0 && pendingFeeIds().length === 0);
   auditButton.disabled = busy;
-  monthlyDownloadButton.disabled = busy;
-  const feeCount = data ? pendingFees().length : 0;
-  loadFeesButton.disabled = busy || !feeCount;
-  loadFeesButton.textContent = 'Cargar comisiones pendientes' + (feeCount ? ' (' + feeCount + ')' : '');
 }
 
 function renderResults() {
@@ -396,7 +388,7 @@ async function refresh() {
   downloadButton.disabled = !data.has_workbook || executing;
   const covered = new Set(data.covered_fee_rows || []);
   const feeEvents = new Map(data.execution.map(event => [event.movement_id, event]));
-  for (const fee of data.movements.filter(item => item.group === 'bank_fee' && !item.fee_group)) {
+  for (const fee of data.movements.filter(item => item.individual_bank_fee || item.review.plan?.individual_fee)) {
     const row = fees.insertRow();
     row.insertCell().textContent = fee.date;
     row.insertCell().textContent = fee.sheet;
@@ -420,7 +412,7 @@ async function refresh() {
       button.addEventListener('click', async () => {
         if (zetaBusy()) return;
         if (plan) {
-          await executeSelected([fee.id]);
+          await executeSelected([], [fee.id]);
           return;
         }
         button.disabled = true;
@@ -448,15 +440,15 @@ document.querySelector('#cash-refresh-results').addEventListener('click', async 
   }
 });
 
-async function downloadCashFile(action, fallback) {
-  const response = await fetch('/api/cash/' + action, {
+async function downloadMarkedWorkbook() {
+  const response = await fetch('/api/cash/download', {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-Cerecito-Token': token},
     body: '{}',
   });
   if (!response.ok) throw new Error((await response.json()).error);
   const encodedName = response.headers.get('Content-Disposition')?.split("filename*=UTF-8''")[1];
-  saveDownload(await response.blob(), encodedName ? decodeURIComponent(encodedName) : fallback);
+  saveDownload(await response.blob(), encodedName ? decodeURIComponent(encodedName) : 'Caja - cargados.xlsx');
 }
 
 function saveDownload(blob, filename) {
@@ -470,10 +462,6 @@ function saveDownload(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function downloadMarkedWorkbook() {
-  return downloadCashFile('download', 'Caja - cargados.xlsx');
-}
-
 downloadButton.addEventListener('click', async () => {
   try {
     await downloadMarkedWorkbook();
@@ -482,27 +470,15 @@ downloadButton.addEventListener('click', async () => {
   }
 });
 
-monthlyDownloadButton.addEventListener('click', async () => {
-  if (zetaBusy()) return;
-  exporting = true;
-  updateZetaButtons();
-  monthlyDownloadStatus.textContent = 'Descargando Caja, Banco, Compras y Recibos de Zeta…';
-  try {
-    await downloadCashFile('download-month', 'Zeta-mes-corriente.zip');
-    monthlyDownloadStatus.textContent = 'ZIP listo con los cuatro Excel.';
-  } catch (error) {
-    monthlyDownloadStatus.textContent = error.message;
-  } finally {
-    exporting = false;
-    updateZetaButtons();
-  }
-});
-
-async function executeSelected(ids, fees = null) {
-  if (!ids.length || zetaBusy()) return;
-  const description = fees ? ' comisiones bancarias pendientes' : ' movimientos confirmados';
-  if (!window.confirm('Cargar ' + ids.length + description + ' en Zeta. ¿Continuar?')) return;
-  lastBatch = {ids, start: data.execution.length};
+async function executeSelected(ids, feeIds) {
+  const batchIds = [...ids, ...feeIds];
+  if (!batchIds.length || zetaBusy()) return;
+  const description = [
+    ids.length ? ids.length + (ids.length === 1 ? ' movimiento confirmado' : ' movimientos confirmados') : '',
+    feeIds.length ? feeIds.length + (feeIds.length === 1 ? ' comisión pendiente' : ' comisiones pendientes') : '',
+  ].filter(Boolean).join(' y ');
+  if (!window.confirm('Cargar ' + description + ' en Zeta. ¿Continuar?')) return;
+  lastBatch = {ids: batchIds, start: data.execution.length};
   resultScope.querySelector('option[value="batch"]').disabled = false;
   resultScope.value = 'batch';
   executing = true;
@@ -510,15 +486,11 @@ async function executeSelected(ids, fees = null) {
   statusMessage.textContent = 'Cargando y verificando movimientos en Zeta…';
   batchStatus.textContent = statusMessage.textContent;
   try {
-    if (fees) {
-      for (const fee of fees) {
-        if (!fee.review.plan?.individual_fee) await request('approve-fee', {id: fee.id});
-      }
-    }
-    const result = await request('execute', {ids});
+    const result = await request('execute', {ids, fee_ids: feeIds});
     statusMessage.textContent = result.error ? 'Lote detenido · ' + result.error :
       result.requires_review ? 'Lote terminado · ' + result.requires_review + ' para revisar.' :
       'Carga y verificación terminadas.';
+    if (result.fee_warning) statusMessage.textContent += ' ' + result.fee_warning;
   } catch (error) {
     statusMessage.textContent = error.message;
   } finally {
@@ -543,11 +515,7 @@ async function executeSelected(ids, fees = null) {
   }
 }
 
-executeButton.addEventListener('click', () => executeSelected(approvedIds()));
-loadFeesButton.addEventListener('click', () => {
-  const fees = pendingFees();
-  return executeSelected(fees.map(fee => fee.id), fees);
-});
+executeButton.addEventListener('click', () => executeSelected(approvedIds(), pendingFeeIds()));
 
 function renderAuditRows() {
   const body = document.querySelector('#cash-audit-rows');

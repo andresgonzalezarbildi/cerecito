@@ -14,8 +14,6 @@
     <label>Archivo Excel <input id="cash-file" type="file" accept=".xlsx"></label>
     <label>Clasificación <select id="cash-filter"><option value="">Todos</option></select></label>
     <p id="cash-status" role="status"></p>
-    <button type="button" id="cash-download-month" disabled>Descargar reportes de Zeta del mes</button>
-    <p id="cash-download-month-status" role="status"></p>
     <section aria-labelledby="plan-heading">
       <h2 id="plan-heading">Plan antes de cargar en Zeta</h2>
       <label>Marca en el Excel
@@ -40,7 +38,7 @@
           <option value="approved">Aprobadas primero</option>
         </select>
       </label>
-      <button type="button" id="cash-execute" disabled>Cargar confirmados en Zeta</button>
+      <button type="button" id="cash-execute" disabled>Cargar pagos y comisiones en Zeta</button>
       <a href="#cash-results">Ver resultados de carga</a>
       <div style="overflow-x:auto">
         <table id="cash-plan-table">
@@ -91,8 +89,7 @@
     </section>
     <details>
       <summary>Comisiones bancarias</summary>
-      <p>Cada fila confirmada se carga como un débito con concepto Gastos bancarios y descripción Comision.</p>
-      <button type="button" id="cash-load-fees" disabled>Cargar comisiones pendientes</button>
+      <p>Las comisiones pendientes se incluyen en la carga principal como débitos individuales con el concepto Gastos bancarios.</p>
       <table>
         <thead><tr><th>Fecha</th><th>Cuenta</th><th>Importe</th><th>Fila de origen</th><th>Estado</th></tr></thead>
         <tbody id="bank-fee-rows"></tbody>

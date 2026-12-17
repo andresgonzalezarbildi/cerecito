@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwright
 
-from cash_movements import folded, review_movements
+from cash_movements import bank_fee_concept, folded, review_movements, save_bank_fee_plan
 from chrome_connection import choose_page, connect_chrome
 from process_locks import process_lock
 from zeta_session import prepare_session
@@ -323,7 +323,7 @@ def execution_events(store, company):
             "ORDER BY rowid", (company,))]
 
 
-def execute_approved(store, movement_ids):
+def execute_approved(store, movement_ids, fee_ids=()):
     company = store.company()
     config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
     with process_lock(store.directory / 'estado/bot.lock'):
@@ -331,17 +331,41 @@ def execute_approved(store, movement_ids):
         events = execution_events(store, company)
         verified = {event['movement_id'] for event in events if event['action'] in {'verified', 'recorded_review'}}
         requested = set(movement_ids)
+        requested_fees = set(fee_ids)
         review = review_movements(store)
         fee_groups = {fee['id']: fee for fee in review['bank_fees']}
-        approved = [item for item in review['movements'] if
-                    item['id'] in requested and item['id'] not in verified and item['review'].get('plan')
-                    and not item['review'].get('skipped') and not item.get('fee_group')
-                    and not item['marked_green']
-                    and not (item['review']['plan'].get('individual_fee') and
-                             (item['colors'] or item['id'] in review['covered_fee_rows']))]
-        if not approved:
-            raise ValueError('No hay pagos aprobados pendientes.')
+        covered = set(review['covered_fee_rows'])
         catalog = store.catalog()
+        approved, fees_to_prepare = [], []
+        for item in review['movements']:
+            item_id = item['id']
+            if (item_id in verified or item['review'].get('skipped') or item.get('fee_group')
+                    or item['marked_green']):
+                continue
+            plan = item['review'].get('plan') or {}
+            if item['individual_bank_fee'] or plan.get('individual_fee'):
+                if item['colors'] or item_id in covered:
+                    continue
+                if plan.get('individual_fee') and (item_id in requested or item_id in requested_fees):
+                    approved.append(item)
+                elif item_id in requested_fees:
+                    fees_to_prepare.append(item)
+            elif item_id in requested and plan:
+                approved.append(item)
+        fee_warning = ''
+        if fees_to_prepare:
+            try:
+                concept_code = bank_fee_concept(catalog)
+            except ValueError as error:
+                fee_warning = f'{len(fees_to_prepare)} comisiones pendientes. {error}'
+            else:
+                with store.connect() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    for item in fees_to_prepare:
+                        item['review']['plan'] = save_bank_fee_plan(db, company, item, concept_code)
+                    approved.extend(fees_to_prepare)
+        if not approved:
+            raise ValueError(fee_warning or 'No hay pagos ni comisiones pendientes para cargar.')
         suppliers = {r['code']: r['name'] for r in catalog if r['kind'] == 'supplier'}
         concepts = {r['code']: r['name'] for r in catalog if r['kind'] == 'concept'}
         with sync_playwright() as playwright:
@@ -432,7 +456,7 @@ def execute_approved(store, movement_ids):
                         message = str(error).splitlines()[0]
                         checkpoint('execution_error', error=message)
                         return {'error': message}
-    return {'completed': True, 'requires_review': requires_review}
+    return {'completed': True, 'requires_review': requires_review, 'fee_warning': fee_warning}
 
 
 def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_documents=()):

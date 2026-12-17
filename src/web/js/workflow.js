@@ -311,6 +311,36 @@ function results(){
   document.querySelectorAll('[data-cancel]').forEach(button=>button.onclick=()=>action(async()=>{await api('jobs/cancel',{id:button.dataset.cancel});await refresh();}));
 }
 async function fileData(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve({filename:file.name,content:r.result.split(',')[1]});r.onerror=reject;r.readAsDataURL(file);});}
+const monthlyDownloadButton = $('downloadZetaMonth');
+monthlyDownloadButton.onclick = async () => {
+  const label = monthlyDownloadButton.textContent;
+  monthlyDownloadButton.disabled = true;
+  monthlyDownloadButton.textContent = 'Descargando reportes…';
+  try {
+    await action(async () => {
+      const token = state?.token || (await api('state')).token;
+      const response = await fetch('/api/cash/download-month', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Cerecito-Token': token},
+        body: '{}',
+      });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const filename = response.headers.get('Content-Disposition')?.split("filename*=UTF-8''")[1];
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename ? decodeURIComponent(filename) : 'Zeta-mes-corriente.zip';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      $('notice').textContent = 'ZIP listo con Caja, Banco, Compras y Recibos.';
+    });
+  } finally {
+    monthlyDownloadButton.disabled = false;
+    monthlyDownloadButton.textContent = label;
+  }
+};
 $('import').onchange=()=>action(async()=>{if(!$('import').files[0])return;await api('import',await fileData($('import').files[0]));page='review';cursor=0;focusKey=null;reviewKeys=[];reviewMode='pending';drafts.clear();await refresh();$('import').value='';});$('review').onclick=()=>action(async()=>{await refresh(false);openReview();});$('readyReview').onclick=()=>action(async()=>{await refresh(false);openReview('ready');});$('resetReview').onclick=resetReview;$('summary').onclick=()=>action(async()=>{page='summary';await refresh();});$('results').onclick=()=>action(async()=>{page='results';await refresh();});
 function setup(){const c=state.settings.company||{};for(const name of ['name','rut','tolerance'])if(c[name])$('setupForm').elements[name].value=c[name];for(const name of ['numero','serie','proveedor','nombre'])$('setupForm').elements[name].value=c.control?.[name]||'';$('dataPath').textContent='Carpeta de datos: '+state.data_dir;const folder=$('setupForm').elements.dataDirectory;folder.value=state.data_dir;folder.disabled=!!state.settings.company;$('setup').showModal();}
 $('settings').onclick=setup;$('closeSetup').onclick=()=>$('setup').close();$('setupForm').onsubmit=e=>{e.preventDefault();action(async()=>{const f=new FormData(e.target);if(f.get('dataDirectory')&&f.get('dataDirectory')!==state.data_dir){await api('data-dir',{directory:f.get('dataDirectory')});await refresh();}await api('configure',{name:f.get('name'),rut:f.get('rut'),tolerance:f.get('tolerance'),control:Object.fromEntries(['numero','serie','proveedor','nombre'].map(k=>[k,f.get(k)]))});await refresh();$('notice').textContent='Empresa guardada. Importá sus maestros para empezar.';});};

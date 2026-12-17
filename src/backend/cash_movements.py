@@ -257,6 +257,7 @@ def review_movements(store):
             if is_bank_fee(item['account'], item['direction'], item['concept']):
                 item['group'] = 'bank_fee'
             item['review'] = json.loads(row['review'])
+            item['individual_bank_fee'] = is_individual_bank_fee(item)
             item['suggested_supplier'] = suppliers.get((item['account'], folded(item['concept'])), '')
             exact_matches = catalog_names.get(preference_concept(item['concept']), [])
             if not item['suggested_supplier'] and len(exact_matches) == 1:
@@ -497,28 +498,45 @@ def approve_plan(store, data):
     return {'plan': plan}
 
 
+def is_individual_bank_fee(movement):
+    return (not movement.get('fee_group') and movement['account'] in BANK_ACCOUNTS
+            and movement['direction'] == 'out'
+            and movement['review'].get('group', movement['group']) == 'bank_fee')
+
+
+def bank_fee_concept(catalog):
+    concepts = [row for row in catalog
+                if row['kind'] == 'concept' and folded(row['name']) == 'gastos bancarios']
+    if len(concepts) != 1:
+        raise ValueError('Elegí un único concepto Gastos bancarios en el catálogo de Zeta.')
+    return concepts[0]['code']
+
+
+def save_bank_fee_plan(db, company, movement, concept_code):
+    movement_id = movement['id']
+    assert_review_editable(db, company, movement_id)
+    plan = {'supplier': '', 'amount': movement['amount'], 'currency': movement['currency'],
+            'account': BANK_ACCOUNTS[movement['account']], 'operation': 'bank', 'action': 'Comisión bancaria',
+            'concept_code': concept_code, 'description': 'Comision', 'individual_fee': True}
+    db.execute('UPDATE cash_movements SET review=? WHERE company=? AND movement_id=?',
+               (json.dumps({'group': 'bank_fee', 'plan': plan}), company, movement_id))
+    db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'approve_plan',?)",
+               (company, movement_id, json.dumps(plan)))
+    return plan
+
+
 def approve_bank_fee(store, movement_id):
     company = store.company()
     review = review_movements(store)
     movement = next((item for item in review['movements'] if item['id'] == movement_id), None)
-    if not movement or movement.get('fee_group') or movement['group'] != 'bank_fee':
+    if not movement or not is_individual_bank_fee(movement):
         raise ValueError('No se encontró una comisión individual.')
-    if movement['colors'] or movement_id in review['covered_fee_rows']:
-        raise ValueError('La comisión está marcada en el Excel o pertenece a un grupo ya procesado.')
-    concepts = [row for row in store.catalog()
-                if row['kind'] == 'concept' and folded(row['name']) == 'gastos bancarios']
-    if len(concepts) != 1:
-        raise ValueError('Elegí un único concepto Gastos bancarios en el catálogo de Zeta.')
-    plan = {'supplier': '', 'amount': movement['amount'], 'currency': movement['currency'],
-            'account': BANK_ACCOUNTS[movement['account']], 'operation': 'bank', 'action': 'Comisión bancaria',
-            'concept_code': concepts[0]['code'], 'description': 'Comision', 'individual_fee': True}
+    if movement['colors'] or movement_id in review['covered_fee_rows'] or movement['review'].get('skipped'):
+        raise ValueError('La comisión está marcada, salteada o pertenece a un grupo ya procesado.')
+    concept_code = bank_fee_concept(store.catalog())
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
-        assert_review_editable(db, company, movement_id)
-        db.execute('UPDATE cash_movements SET review=? WHERE company=? AND movement_id=?',
-                   (json.dumps({'group': 'bank_fee', 'plan': plan}), company, movement_id))
-        db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'approve_plan',?)",
-                   (company, movement_id, json.dumps(plan)))
+        plan = save_bank_fee_plan(db, company, movement, concept_code)
     return {'plan': plan}
 
 

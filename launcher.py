@@ -128,7 +128,7 @@ class Handler(SimpleHTTPRequestHandler):
                     self.wfile.write(body)
                     return
                 elif action=='execute':
-                    result=execute_approved(store,data['ids'])
+                    result=execute_approved(store,data['ids'],data.get('fee_ids', ()))
                 elif action=='audit':
                     from cash_audit import audit_cash
                     result=audit_cash(store)
