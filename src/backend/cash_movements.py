@@ -1,5 +1,6 @@
 """Importación y revisión de movimientos de Caja e Itaú."""
 from collections import Counter
+from colorsys import rgb_to_hsv
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
@@ -12,6 +13,7 @@ import re
 from tempfile import NamedTemporaryFile
 import unicodedata
 from xml.dom import minidom
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from openpyxl import load_workbook
@@ -28,6 +30,52 @@ GROUPS = {
 
 BANK_ACCOUNTS = {'itau $': 'ITAU CC Pesos', 'itau u$s': 'ITAU CC USD'}
 PLAN_TYPES = {'receipt': 'Recibo a proveedor', 'bank': 'Movimiento bancario', 'cash': 'Movimiento de caja'}
+
+
+def is_green(color):
+    red, green, blue = bytes.fromhex(color)
+    hue, saturation, _ = rgb_to_hsv(red, green, blue)
+    return 75 <= hue * 360 <= 155 and saturation >= 0.10
+
+
+def marked_green(item):
+    return any(is_green(color) for color in item.get('colors', ()))
+
+
+def theme_colors(workbook):
+    if not workbook.loaded_theme:
+        return []
+    theme = ElementTree.fromstring(workbook.loaded_theme)
+    scheme = theme.find('.//{*}clrScheme')
+    if scheme is None:
+        return []
+    names = ('lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3',
+             'accent4', 'accent5', 'accent6', 'hlink', 'folHlink')
+    colors = {entry.tag.rsplit('}', 1)[-1]: entry[0].get('lastClr', entry[0].get('val'))
+              for entry in scheme if len(entry)}
+    return [colors.get(name) for name in names]
+
+
+def movement_colors(cells, cash, indexed, theme):
+    colors = set()
+    for column, cell in enumerate(cells[:5]):
+        if not getattr(cell, 'has_style', False) or cell.fill.patternType != 'solid':
+            continue
+        fill = cell.fill.fgColor
+        if fill.type == 'rgb':
+            color = fill.rgb[-6:]
+        elif fill.type == 'indexed':
+            color = indexed[fill.indexed][-6:] if fill.indexed < len(indexed) else None
+        elif fill.type == 'theme':
+            color = theme[fill.theme] if fill.theme < len(theme) else None
+        else:
+            color = None
+        if not color or color.upper() == 'FFFFFF' or fill.tint in {-1, 1}:
+            continue
+        if is_green(color) or (cell.value is not None and fill.type == 'rgb' and
+                               1 <= column < (4 if cash else 5)):
+            colors.add(color.upper())
+    return sorted(colors)
 
 
 def preference_concept(value):
@@ -72,6 +120,7 @@ def read_movements(content, filename):
     occurrences = Counter()
     movements = []
     try:
+        theme = theme_colors(workbook)
         for sheet in workbook:
             account = folded(sheet.title)
             if account not in {'caja $', 'caja u$s', 'itau $', 'itau u$s'}:
@@ -108,11 +157,7 @@ def read_movements(content, filename):
                               else classify(folded(category), signed)),
                     'references': references,
                     'cells': [value.isoformat() if isinstance(value, date) else value for value in row],
-                    'colors': sorted({
-                        cell.fill.fgColor.rgb[-6:] for cell in cells[1:4 if cash else 5]
-                        if cell.value is not None and cell.fill.patternType == 'solid'
-                        and cell.fill.fgColor.type == 'rgb' and cell.fill.fgColor.rgb[-6:] != 'FFFFFF'
-                    }),
+                    'colors': movement_colors(cells, cash, workbook._colors, theme),
                 }
                 key = movement_key(item)
                 occurrences[key] += 1
@@ -182,7 +227,8 @@ def import_movements(store, filename, content):
         metadata = {'filename': Path(filename).name, 'digest': digest, 'rows': source_rows}
         db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'workbook_import',?)",
                    (company, digest, json.dumps(metadata, ensure_ascii=False)))
-    return {'inserted': inserted, 'duplicates': len(movements) - inserted}
+    return {'inserted': inserted, 'duplicates': len(movements) - inserted,
+            'marked_green': sum(marked_green(item) for item in movements)}
 
 
 def review_movements(store):
@@ -207,6 +253,7 @@ def review_movements(store):
         movements = []
         for row in rows:
             item = json.loads(row['original'])
+            item['marked_green'] = marked_green(item)
             if is_bank_fee(item['account'], item['direction'], item['concept']):
                 item['group'] = 'bank_fee'
             item['review'] = json.loads(row['review'])
@@ -422,6 +469,8 @@ def approve_plan(store, data):
         if row is None:
             raise ValueError('No se encontró el movimiento.')
         original = json.loads(row['original'])
+        if marked_green(original):
+            raise ValueError('El movimiento está marcado en verde en el Excel.')
         if operation != 'receipt':
             description = original['concept'].strip()
             if not description:

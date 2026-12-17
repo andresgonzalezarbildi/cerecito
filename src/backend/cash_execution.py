@@ -336,6 +336,7 @@ def execute_approved(store, movement_ids):
         approved = [item for item in review['movements'] if
                     item['id'] in requested and item['id'] not in verified and item['review'].get('plan')
                     and not item['review'].get('skipped') and not item.get('fee_group')
+                    and not item['marked_green']
                     and not (item['review']['plan'].get('individual_fee') and
                              (item['colors'] or item['id'] in review['covered_fee_rows']))]
         if not approved:

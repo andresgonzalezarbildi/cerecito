@@ -52,7 +52,8 @@ function approvedIds() {
   const completed = new Set(data.execution.filter(event => ['verified', 'recorded_review'].includes(event.action)).map(event => event.movement_id));
   const covered = new Set(data.covered_fee_rows || []);
   return data.movements.filter(item => item.review.plan && !item.review.skipped && !completed.has(item.id) &&
-    !item.fee_group && !(item.review.plan.individual_fee && (item.colors?.length || covered.has(item.id)))).map(item => item.id);
+    !item.fee_group && !item.marked_green &&
+    !(item.review.plan.individual_fee && (item.colors?.length || covered.has(item.id)))).map(item => item.id);
 }
 
 function pendingFees() {
@@ -166,6 +167,7 @@ function renderPlan() {
   const statusOf = movement => {
     const action = latest.get(movement.id)?.action;
     if (action === 'verified' || action === 'recorded_review') return 'processed';
+    if (movement.marked_green) return 'marked';
     if (movement.review.skipped) return 'pending';
     if (action === 'execution_error') return 'review';
     return movement.review.plan ? 'approved' : 'pending';
@@ -248,17 +250,18 @@ function renderPlan() {
         Number(amount.value) === Number(saved.amount) && currency.value === saved.currency &&
         account.value === saved.account;
       const skipped = movement.review.skipped;
-      row.dataset.state = skipped ? 'skipped' : needsReview ? 'review' :
+      row.dataset.state = movement.marked_green || skipped ? 'skipped' : needsReview ? 'review' :
         unchanged || terminal ? 'approved' : 'pending';
       state.textContent = terminal ? (event.action === 'verified' ? 'Verificado' : 'Cargado · revisar') :
-        skipped ? 'Pendiente · salteado' : needsReview ? 'Requiere revisión' : unchanged ? 'Aprobado' : 'Pendiente';
+        movement.marked_green ? 'Marcado en verde · excluido de la carga' :
+          skipped ? 'Pendiente · salteado' : needsReview ? 'Requiere revisión' : unchanged ? 'Aprobado' : 'Pendiente';
       approve.textContent = 'Confirmar';
-      approve.hidden = Boolean(unchanged) || Boolean(skipped) || terminal;
+      approve.hidden = Boolean(unchanged) || Boolean(skipped) || terminal || movement.marked_green;
       approve.disabled = executing ||
         data.execution.some(event => event.movement_id === movement.id && event.action !== 'execution_error') ||
         !code || !amount.value || !amount.validity.valid;
       skip.textContent = skipped ? 'Volver a incluir' : 'Saltear';
-      skip.hidden = terminal;
+      skip.hidden = terminal || movement.marked_green;
       skip.disabled = executing;
     };
     const setAccounts = preferred => {
@@ -577,7 +580,8 @@ file.addEventListener('change', async () => {
     });
     const result = await request('import', {filename: selected.name, content});
     await refresh();
-    statusMessage.textContent = result.inserted + ' movimientos importados · ' + result.duplicates + ' ya importados';
+    statusMessage.textContent = result.inserted + ' movimientos importados · ' + result.duplicates + ' ya importados · ' +
+      result.marked_green + ' marcados en verde excluidos de la carga';
   } catch (error) {
     statusMessage.textContent = error.message || 'No se pudo leer el archivo.';
   } finally {
