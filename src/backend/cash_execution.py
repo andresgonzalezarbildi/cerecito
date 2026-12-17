@@ -323,7 +323,7 @@ def execution_events(store, company):
             "ORDER BY rowid", (company,))]
 
 
-def execute_approved(store, movement_ids, fee_ids=()):
+def execute_approved(store, movement_ids, fee_ids=(), *, expected_movement=None):
     company = store.company()
     config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
     with process_lock(store.directory / 'estado/bot.lock'):
@@ -333,6 +333,11 @@ def execute_approved(store, movement_ids, fee_ids=()):
         requested = set(movement_ids)
         requested_fees = set(fee_ids)
         review = review_movements(store)
+        if expected_movement is not None:
+            current = next((item for item in review['movements'] if item['id'] == expected_movement['id']), None)
+            if (not current or current['review'] != expected_movement['review']
+                    or current['marked_green'] or current['date'] != expected_movement['date']):
+                raise ValueError('El movimiento cambió desde el control. Volvé a comparar el ZIP.')
         fee_groups = {fee['id']: fee for fee in review['bank_fees']}
         covered = set(review['covered_fee_rows'])
         catalog = store.catalog()

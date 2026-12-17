@@ -132,6 +132,12 @@ class Handler(SimpleHTTPRequestHandler):
                 elif action=='audit':
                     from cash_audit import audit_cash
                     result=audit_cash(store)
+                elif action=='audit-zip':
+                    from cash_zip_audit import audit_zip
+                    result=audit_zip(store,base64.b64decode(data['content'],validate=True))
+                elif action=='audit-zip-decision':
+                    from cash_zip_audit import decide_zip_issue
+                    result=decide_zip_issue(store,data['audit_id'],data['key'],data['choice'])
                 elif action in {'review','approve','defer','approve-fee'}:
                     with process_lock(store.directory/'estado/bot.lock'):
                         if action=='review':result=save_review(store,data)

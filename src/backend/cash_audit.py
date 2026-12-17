@@ -21,7 +21,7 @@ from cash_execution import (
 )
 from cash_movements import folded, review_movements
 from chrome_connection import choose_page, connect_chrome
-from conciliar import amount, currency, excel_date, normal
+from conciliar import amount, currency, excel_date, normal, number
 from process_locks import process_lock
 from search_scope import SEARCH_START
 from zeta_compras import read_payment_rows
@@ -50,7 +50,7 @@ def read_export(filename, identity, start, end):
         else:
             raise ValueError('Encabezado de Zeta no reconocido.')
         result = []
-        for cells in rows:
+        for row_number, cells in enumerate(rows, index + 1):
             if not any(cell not in (None, '') for cell in cells):
                 continue
             row = {key: cells[headers[key]] for key in required}
@@ -60,7 +60,10 @@ def read_export(filename, identity, start, end):
             if not start <= day <= end:
                 raise ValueError('La exportación de Zeta contiene fechas fuera del período solicitado.')
             result.append(dict(date=day, amount=total, currency=currency(row['MONEDA']),
-                               kind=folded(row['COMPROBANTE']), identity=folded(row[identity])))
+                               kind=folded(row['COMPROBANTE']), identity=folded(row[identity]),
+                               number=number(cells[headers[normal('Nº')]]) if normal('Nº') in headers else '',
+                               description=folded(cells[headers['DESCRIPCION']]) if 'DESCRIPCION' in headers else '',
+                               row=row_number))
         return result
     finally:
         workbook.close()

@@ -128,7 +128,7 @@ def excel_date(value):
         return date.fromisoformat(t[:10]).isoformat()
     except ValueError:
         pass
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y%m%d"):
+    for fmt in ("%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y", "%Y%m%d"):
         try:
             return datetime.strptime(t, fmt).date().isoformat()
         except ValueError:
@@ -186,7 +186,7 @@ def cfe_kind(value):
     return ""
 
 
-def read_excel(path):
+def read_excel(path, *, allow_empty=False):
     wb = load_workbook(path, read_only=True, data_only=True)
     records, sheets_info, issues = [], [], []
     for ws in wb.worksheets:
@@ -258,7 +258,7 @@ def read_excel(path):
         raise ValueError("No encontré hoja con columnas 'Nº' y 'Proveedor' en el Excel Zeta.")
     if issues:
         raise ValueError("Excel Zeta tiene filas sin identificación segura; no se genera cola. " + "; ".join(issues[:8]))
-    if not records:
+    if not records and not allow_empty:
         raise ValueError("El Excel no contiene comprobantes identificables.")
     return records, sheets_info
 
