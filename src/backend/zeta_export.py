@@ -76,7 +76,7 @@ def apply_export_filters(page, start, end):
         raise ValueError('Zeta cambió las fechas de exportación o el filtro de búsqueda.')
 
 
-def validate_export(path):
+def validate_export(path, *, start=None, end=None):
     """Leer el Excel descargado sin consultar ni recorrer las páginas de Zeta."""
     from openpyxl import load_workbook
     from conciliar import map_headings, excel_date, amount, number
@@ -108,6 +108,8 @@ def validate_export(path):
                         pass
                 if not parsed_date or not number(get('numero')) or amount(get('total')) is None or not get('proveedor'):
                     raise ValueError('El Excel descargado tiene comprobantes sin fecha, número, proveedor o importe.')
+                if (start is not None and parsed_date < start) or (end is not None and parsed_date > end):
+                    raise ValueError('La exportación de Zeta contiene fechas fuera del período solicitado.')
                 count += 1
     finally:
         book.close()

@@ -11,6 +11,8 @@ const planStatus = document.querySelector('#plan-status');
 const planOrder = document.querySelector('#plan-order');
 const executeButton = document.querySelector('#cash-execute');
 const downloadButton = document.querySelector('#cash-download');
+const monthlyDownloadButton = document.querySelector('#cash-download-month');
+const monthlyDownloadStatus = document.querySelector('#cash-download-month-status');
 const resultScope = document.querySelector('#cash-result-scope');
 const resultOrder = document.querySelector('#cash-result-order');
 const batchStatus = document.querySelector('#cash-batch-status');
@@ -23,6 +25,7 @@ let data;
 let executing = false;
 let lastBatch;
 let auditing = false;
+let exporting = false;
 let auditRows = [];
 
 function setCatalogOptions(list, entries) {
@@ -62,6 +65,20 @@ function pendingFees() {
   const covered = new Set(data.covered_fee_rows || []);
   return data.movements.filter(item => item.group === 'bank_fee' && !item.fee_group &&
     !item.review.skipped && !item.colors?.length && !covered.has(item.id) && !completed.has(item.id));
+}
+
+function zetaBusy() {
+  return executing || auditing || exporting;
+}
+
+function updateZetaButtons() {
+  const busy = zetaBusy() || !data;
+  executeButton.disabled = busy || approvedIds().length === 0;
+  auditButton.disabled = busy;
+  monthlyDownloadButton.disabled = busy;
+  const feeCount = data ? pendingFees().length : 0;
+  loadFeesButton.disabled = busy || !feeCount;
+  loadFeesButton.textContent = 'Cargar comisiones pendientes' + (feeCount ? ' (' + feeCount + ')' : '');
 }
 
 function renderResults() {
@@ -135,11 +152,7 @@ function renderResults() {
     loaded + ' cargados y verificados · ' + existing + ' ya existentes · ' +
     partial + ' con carga parcial · ' + pending + ' pendientes o para revisar' :
     'Todavía no hay resultados de carga.';
-  executeButton.disabled = executing || auditing || approvedIds().length === 0;
-  auditButton.disabled = executing || auditing;
-  const feeCount = pendingFees().length;
-  loadFeesButton.disabled = executing || auditing || !feeCount;
-  loadFeesButton.textContent = 'Cargar comisiones pendientes' + (feeCount ? ' (' + feeCount + ')' : '');
+  updateZetaButtons();
 }
 
 async function request(action, payload) {
@@ -402,10 +415,10 @@ async function refresh() {
     if (!blocked && !['verified', 'recorded_review'].includes(event?.action)) {
       const button = document.createElement('button');
       button.textContent = plan ? 'Cargar comisión' : 'Confirmar';
-      button.disabled = executing || auditing;
+      button.disabled = zetaBusy();
       state.append(' ', button);
       button.addEventListener('click', async () => {
-        if (executing || auditing) return;
+        if (zetaBusy()) return;
         if (plan) {
           await executeSelected([fee.id]);
           return;
@@ -435,22 +448,30 @@ document.querySelector('#cash-refresh-results').addEventListener('click', async 
   }
 });
 
-async function downloadMarkedWorkbook() {
-  const response = await fetch('/api/cash/download', {
+async function downloadCashFile(action, fallback) {
+  const response = await fetch('/api/cash/' + action, {
     method: 'POST',
     headers: {'Content-Type': 'application/json', 'X-Cerecito-Token': token},
     body: '{}',
   });
   if (!response.ok) throw new Error((await response.json()).error);
   const encodedName = response.headers.get('Content-Disposition')?.split("filename*=UTF-8''")[1];
-  const url = URL.createObjectURL(await response.blob());
+  saveDownload(await response.blob(), encodedName ? decodeURIComponent(encodedName) : fallback);
+}
+
+function saveDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = encodedName ? decodeURIComponent(encodedName) : 'Caja - cargados.xlsx';
+  link.download = filename;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadMarkedWorkbook() {
+  return downloadCashFile('download', 'Caja - cargados.xlsx');
 }
 
 downloadButton.addEventListener('click', async () => {
@@ -461,17 +482,31 @@ downloadButton.addEventListener('click', async () => {
   }
 });
 
+monthlyDownloadButton.addEventListener('click', async () => {
+  if (zetaBusy()) return;
+  exporting = true;
+  updateZetaButtons();
+  monthlyDownloadStatus.textContent = 'Descargando Caja, Banco, Compras y Recibos de Zeta…';
+  try {
+    await downloadCashFile('download-month', 'Zeta-mes-corriente.zip');
+    monthlyDownloadStatus.textContent = 'ZIP listo con los cuatro Excel.';
+  } catch (error) {
+    monthlyDownloadStatus.textContent = error.message;
+  } finally {
+    exporting = false;
+    updateZetaButtons();
+  }
+});
+
 async function executeSelected(ids, fees = null) {
-  if (!ids.length || executing || auditing) return;
+  if (!ids.length || zetaBusy()) return;
   const description = fees ? ' comisiones bancarias pendientes' : ' movimientos confirmados';
   if (!window.confirm('Cargar ' + ids.length + description + ' en Zeta. ¿Continuar?')) return;
   lastBatch = {ids, start: data.execution.length};
   resultScope.querySelector('option[value="batch"]').disabled = false;
   resultScope.value = 'batch';
   executing = true;
-  executeButton.disabled = true;
-  auditButton.disabled = true;
-  loadFeesButton.disabled = true;
+  updateZetaButtons();
   statusMessage.textContent = 'Cargando y verificando movimientos en Zeta…';
   batchStatus.textContent = statusMessage.textContent;
   try {
@@ -488,6 +523,7 @@ async function executeSelected(ids, fees = null) {
     statusMessage.textContent = error.message;
   } finally {
     executing = false;
+    updateZetaButtons();
     batchStatus.textContent = statusMessage.textContent;
     try {
       await refresh();
@@ -528,11 +564,9 @@ function renderAuditRows() {
 
 auditFilter.addEventListener('change', renderAuditRows);
 auditButton.addEventListener('click', async () => {
-  if (auditing || executing) return;
+  if (zetaBusy()) return;
   auditing = true;
-  auditButton.disabled = true;
-  executeButton.disabled = true;
-  loadFeesButton.disabled = true;
+  updateZetaButtons();
   const report = document.querySelector('#cash-audit-report');
   report.hidden = true;
   auditStatus.textContent = 'Descargando recibos, caja y banco de Zeta y verificando los movimientos…';
@@ -547,19 +581,12 @@ auditButton.addEventListener('click', async () => {
     report.hidden = false;
     renderAuditRows();
     const bytes = Uint8Array.from(atob(archive), value => value.charCodeAt(0));
-    const url = URL.createObjectURL(new Blob([bytes], {type: 'application/zip'}));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'Excel-Zeta-' + start + '-a-' + end + '.zip';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveDownload(new Blob([bytes], {type: 'application/zip'}), 'Excel-Zeta-' + start + '-a-' + end + '.zip');
   } catch (error) {
     auditStatus.textContent = error.message;
   } finally {
     auditing = false;
-    auditButton.disabled = false;
-    executeButton.disabled = !data || approvedIds().length === 0;
-    loadFeesButton.disabled = !data || pendingFees().length === 0;
+    updateZetaButtons();
   }
 });
 

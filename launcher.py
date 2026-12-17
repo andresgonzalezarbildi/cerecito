@@ -111,11 +111,17 @@ class Handler(SimpleHTTPRequestHandler):
                 elif action=='import':
                     with process_lock(store.directory/'estado/bot.lock'):
                         result=import_movements(store,data['filename'],base64.b64decode(data['content'],validate=True))
-                elif action=='download':
+                elif action in {'download','download-month'}:
                     from urllib.parse import quote
-                    filename, body=marked_workbook(store)
+                    if action=='download-month':
+                        from cash_audit import download_monthly_exports
+                        filename, body=download_monthly_exports(store)
+                        content_type='application/zip'
+                    else:
+                        filename, body=marked_workbook(store)
+                        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
                     self.send_response(200)
-                    self.send_header('Content-Type','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                    self.send_header('Content-Type',content_type)
                     self.send_header('Content-Disposition',"attachment; filename*=UTF-8''"+quote(filename,safe=''))
                     self.send_header('Content-Length',str(len(body)))
                     self.end_headers()

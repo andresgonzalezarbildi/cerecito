@@ -1,5 +1,6 @@
 """Conciliación de Caja y bancos. Solo consulta y exportación en Zeta."""
 import base64
+from calendar import monthrange
 from collections import Counter
 import csv
 from datetime import date, timedelta
@@ -24,8 +25,8 @@ from conciliar import amount, currency, excel_date, normal
 from process_locks import process_lock
 from search_scope import SEARCH_START
 from zeta_compras import read_payment_rows
-from zeta_export import apply_export_filters, download_excel
-from zeta_session import prepare_session
+from zeta_export import apply_export_filters, download_excel, validate_export
+from zeta_session import PURCHASES, prepare_session
 
 
 EXPORTS = {
@@ -247,6 +248,54 @@ def write_report(bundle, results):
     bundle.writestr('Detalle de conciliación.csv', report.getvalue().encode('utf-8-sig'))
 
 
+def open_export_listing(page, listing, label, config, company):
+    if not page.url.startswith(HOST + '/') or path(page) != listing:
+        page.goto(HOST + listing, wait_until='domcontentloaded')
+    if path(page) in {'/z.info.inicio', '/z.usuarios.seleccionarempresa', '/z.usuarios.home'}:
+        prepare_session(page, dict(config, empresa_rut=company), reuse_current=True)
+        if path(page) != listing:
+            page.goto(HOST + listing, wait_until='domcontentloaded')
+    if not page.url.startswith(HOST + '/') or path(page) != listing:
+        raise ValueError(f'Zeta no abrió el listado de {label}.')
+    rut = re.search(r'RUT:\s*' + re.escape(company) + r'\b', page.locator('body').inner_text())
+    if listing == PURCHASES:
+        rut_field = page.locator('#vEMPRUT')
+        if rut_field.count() == 1:
+            rut = re.sub(r'\D', '', rut_field.input_value()) == company
+    if not rut:
+        raise ValueError(f'El listado de {label} no corresponde a la empresa de Cerecito.')
+
+
+def download_monthly_exports(store):
+    today = date.today()
+    start = today.replace(day=1)
+    end = today.replace(day=monthrange(today.year, today.month)[1])
+    company = store.company()
+    config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
+    archive = BytesIO()
+    with process_lock(store.directory / 'estado/bot.lock'):
+        store.assert_idle()
+        with TemporaryDirectory(dir=store.directory / 'salida') as temp, \
+                ZipFile(archive, 'w', ZIP_DEFLATED) as bundle, sync_playwright() as pw:
+            endpoint = config.get('chrome', {}).get('endpoint') or 'http://127.0.0.1:9223'
+            page = choose_page(connect_chrome(pw, config, endpoint=endpoint), config)
+            page.set_default_timeout(ZETA_TIMEOUT_MS)
+            reports = [*EXPORTS.values(), (PURCHASES, 'Compras', None)]
+            for listing, label, identity in reports:
+                try:
+                    open_export_listing(page, listing, label, config, company)
+                    apply_export_filters(page, start.strftime('%d/%m/%y'), end.strftime('%d/%m/%y'))
+                    filename = download_excel(page, temp, lambda: False, timeout=90)
+                    if identity is None:
+                        validate_export(filename, start=start.isoformat(), end=end.isoformat())
+                    else:
+                        read_export(filename, identity, start.isoformat(), end.isoformat())
+                    bundle.write(filename, f'{label}-{start:%Y-%m}.xlsx')
+                except Exception as error:
+                    raise ValueError(f'Exportación de {label}. {str(error).splitlines()[0]}') from error
+    return f'Zeta-{start:%Y-%m}.zip', archive.getvalue()
+
+
 def audit_cash(store):
     company = store.company()
     config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
@@ -288,14 +337,8 @@ def audit_cash(store):
             while cursor <= end:
                 last = min(cursor + timedelta(days=364), end)
                 for op, (listing, label, identity) in EXPORTS.items():
-                    page.goto(HOST + listing, wait_until='domcontentloaded')
-                    if path(page) in {'/z.info.inicio', '/z.usuarios.seleccionarempresa', '/z.usuarios.home'}:
-                        prepare_session(page, dict(config, empresa_rut=company), reuse_current=True)
-                        page.goto(HOST + listing, wait_until='domcontentloaded')
-                    if path(page) != listing or not re.search(r'RUT:\s*' + re.escape(company) + r'\b',
-                                                             page.locator('body').inner_text()):
-                        raise ValueError('Zeta no abrió el listado de ' + label + ' para la empresa de Cerecito.')
                     try:
+                        open_export_listing(page, listing, label, config, company)
                         apply_export_filters(page, cursor.strftime('%d/%m/%y'), last.strftime('%d/%m/%y'))
                         filename = download_excel(page, temp, lambda: False, timeout=90)
                         exports[op].extend(read_export(filename, identity, cursor.isoformat(), last.isoformat()))
