@@ -1,4 +1,5 @@
 """Ejecución de recibos aprobados en la sesión abierta de Zeta."""
+from collections import Counter
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import json
@@ -11,7 +12,6 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout, sync_playwrig
 from cash_movements import bank_fee_concept, folded, review_movements, save_bank_fee_plan
 from chrome_connection import choose_page, connect_chrome
 from process_locks import process_lock
-from zeta_session import prepare_session
 from zeta_compras import administration_cashbox
 
 
@@ -319,11 +319,12 @@ def execution_events(store, company):
     with store.connect() as db:
         return [dict(row, details=json.loads(row['details'])) for row in db.execute(
             "SELECT movement_id,action,details,recorded FROM cash_events WHERE company=? "
-            "AND action IN ('receipt_intent','receipt_saved','debit_intent','debit_saved','movement_intent','verified','recorded_review','execution_error','retry_deleted_receipt') "
+            "AND action IN ('receipt_intent','receipt_saved','debit_intent','debit_saved','movement_intent','verified','recorded_review','execution_error','preflight_review','retry_deleted_receipt') "
             "ORDER BY rowid", (company,))]
 
 
-def execute_approved(store, movement_ids, fee_ids=()):
+def execute_approved(store, movement_ids, fee_ids=(), workbook_id=None):
+    from cash_preflight import check_batch, fee_key
     company = store.company()
     config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
     with process_lock(store.directory / 'estado/bot.lock'):
@@ -333,18 +334,19 @@ def execute_approved(store, movement_ids, fee_ids=()):
         requested = set(movement_ids)
         requested_fees = set(fee_ids)
         review = review_movements(store)
-        fee_groups = {fee['id']: fee for fee in review['bank_fees']}
+        if workbook_id is not None and workbook_id != review['workbook_id']:
+            raise ValueError('Cambió el Excel importado. Actualizá el plan antes de cargar.')
         covered = set(review['covered_fee_rows'])
         catalog = store.catalog()
         approved, fees_to_prepare = [], []
         for item in review['movements']:
             item_id = item['id']
             if (item_id in verified or item['review'].get('skipped') or item.get('fee_group')
-                    or item['marked_green']):
+                    or item['colors']):
                 continue
             plan = item['review'].get('plan') or {}
             if item['individual_bank_fee'] or plan.get('individual_fee'):
-                if item['colors'] or item_id in covered:
+                if item_id in covered:
                     continue
                 if plan.get('individual_fee') and (item_id in requested or item_id in requested_fees):
                     approved.append(item)
@@ -375,16 +377,23 @@ def execute_approved(store, movement_ids, fee_ids=()):
             page.set_default_timeout(ZETA_TIMEOUT_MS)
             if urlsplit(page.url).hostname != urlsplit(HOST).hostname:
                 raise ValueError('Abrí Zeta en el Chrome de Cerecito.')
-            page.goto(HOST + RECEIPTS, wait_until='domcontentloaded')
-            if path(page) in {'/z.info.inicio', '/z.usuarios.seleccionarempresa', '/z.usuarios.home'}:
-                prepare_session(page, dict(config, empresa_rut=company), reuse_current=True)
-                page.goto(HOST + RECEIPTS, wait_until='domcontentloaded')
-            if not re.search(r'RUT:\s*' + re.escape(company) + r'\b', page.locator('body').inner_text()):
-                raise ValueError('La sesión de Zeta no corresponde a la empresa de Cerecito.')
-            requires_review = 0
-            for item in sorted(approved, key=lambda item: (item['date'], item['row'])):
+            checked, blocked = check_batch(page, config, company, store.directory / 'salida',
+                                           review['movements'], approved, suppliers, verified | covered)
+            with store.connect() as db:
+                for item in approved:
+                    if item['id'] not in blocked:
+                        continue
+                    payload = dict(item['review']['plan'], date=item['date'], sheet=item['sheet'],
+                                   row=item['row'], error=blocked[item['id']])
+                    db.execute('INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,?,?)',
+                               (company, item['id'], 'preflight_review', json.dumps(payload, ensure_ascii=False)))
+            requires_review = len(blocked)
+            fees_recorded = Counter()
+            loaded = 0
+            for item, fee_existing in sorted(checked, key=lambda pair: (pair[0]['date'], pair[0]['row'])):
                 item_id = item['id']
-                history = [event for event in events if event['movement_id'] == item_id and event['action'] != 'execution_error']
+                history = [event for event in events if event['movement_id'] == item_id and
+                           event['action'] not in {'execution_error', 'preflight_review'}]
                 for index in range(len(history) - 1, -1, -1):
                     if history[index]['action'] == 'retry_deleted_receipt':
                         history = history[index + 1:]
@@ -410,13 +419,6 @@ def execute_approved(store, movement_ids, fee_ids=()):
                 for attempt in range(2):
                     last = history[-1]['action'] if history else None
                     try:
-                        if item.get('fee_group'):
-                            current = fee_groups.get(item_id)
-                            if (not current or current['amount'] != details['amount'] or
-                                    {row['id'] for row in current['source_rows']} !=
-                                    {row['id'] for row in item['fee_group']}):
-                                raise ReviewRequired('Cambió el grupo de comisiones desde la confirmación.')
-                            details['marked_sources'] = current['marked_count']
                         if details.get('operation', 'receipt') == 'receipt':
                             receipt_id = next((event['details']['receipt_id'] for event in reversed(history)
                                                if event['details'].get('receipt_id')), None)
@@ -426,8 +428,18 @@ def execute_approved(store, movement_ids, fee_ids=()):
                                 event['details']['document_id'] for event in events
                                 if event['movement_id'] != item_id and event['details'].get('document_id')
                             }
+                            if fee_existing is not None:
+                                key = fee_key(item)
+                                details['fee_existing_limit'] = fee_existing + fees_recorded[key]
+                                if history:
+                                    details['fee_previous_documents'] = history[-1]['details'].get(
+                                        'fee_previous_documents', [])
                             if run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_documents) is False:
                                 requires_review += 1
+                        if history and history[-1]['action'] in {'verified', 'recorded_review'}:
+                            loaded += 1
+                            if fee_existing is not None:
+                                fees_recorded[fee_key(item)] += 1
                         break
                     except ReviewRequired as error:
                         checkpoint('execution_error', error=str(error))
@@ -456,7 +468,8 @@ def execute_approved(store, movement_ids, fee_ids=()):
                         message = str(error).splitlines()[0]
                         checkpoint('execution_error', error=message)
                         return {'error': message}
-    return {'completed': True, 'requires_review': requires_review, 'fee_warning': fee_warning}
+    return {'completed': True, 'requires_review': requires_review, 'fee_warning': fee_warning,
+            'loaded': loaded, 'preflight_excluded': len(blocked)}
 
 
 def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_documents=()):
@@ -501,11 +514,21 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
             raise ReviewRequired('Ya hay comisiones en esta cuenta y fecha. Revisá el total o el concepto en Zeta.')
         if not related and details.get('marked_sources'):
             raise ReviewRequired('La planilla marca comisiones de este grupo como cargadas. Hace falta cotejarlas en Zeta.')
+    def same_movement(row):
+        return (row['DOCFECHA1'] == day and row['CMPIDDOC'] == doc_type and
+                folded(row[account_column]) == folded(expected_account) and row['MNDSIMDOC'] == currency_label and
+                folded(row['DOCCONCEPTO']) == folded(description) and local_amount(row['DOCTOTAL']) == amount)
+
+    ignored = set(assigned_documents) | set(details.get('fee_previous_documents', ()))
+    if details.get('individual_fee') and 'fee_existing_limit' in details and not last:
+        existing = {row['DOCID'] for row in rows if same_movement(row)}
+        if len(existing) > details['fee_existing_limit']:
+            raise ReviewRequired('Aparecieron más comisiones en Zeta después del cotejo inicial.')
+        details['fee_previous_documents'] = sorted(existing)
+        ignored.update(existing)
+
     def matching(rows):
-        return [row for row in rows if row['DOCID'] not in assigned_documents
-                and row['DOCFECHA1'] == day and row['CMPIDDOC'] == doc_type
-                and folded(row[account_column]) == folded(expected_account) and row['MNDSIMDOC'] == currency_label
-                and row['DOCCONCEPTO'] == description and local_amount(row['DOCTOTAL']) == amount]
+        return [row for row in rows if row['DOCID'] not in ignored and same_movement(row)]
 
     candidates = matching(rows)
     owned = candidates if last == 'movement_intent' else []
@@ -567,7 +590,7 @@ def run_standalone(page, details, item_id, concepts, checkpoint, last, assigned_
     row = owned[0]
     if (row['DOCFECHA1'] != day or row['CMPIDDOC'] != doc_type or folded(row[account_column]) != folded(expected_account)
             or row['MNDSIMDOC'] != currency_label or local_amount(row['DOCTOTAL']) != amount
-            or row['DOCCONCEPTO'] != description):
+            or folded(row['DOCCONCEPTO']) != folded(description)):
         raise ReviewRequired('El egreso guardado no coincide con el plan aprobado.')
     if row['CONCEPTONOMDOC'].casefold() != concept.casefold():
         checkpoint('recorded_review', document_id=row['DOCID'],

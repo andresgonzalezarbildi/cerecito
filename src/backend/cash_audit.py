@@ -321,7 +321,7 @@ def audit_cash(store):
         for event in execution_events(store, company):
             if event['action'] == 'retry_deleted_receipt':
                 history.pop(event['movement_id'], None)
-            else:
+            elif event['action'] != 'preflight_review':
                 history.setdefault(event['movement_id'], {}).update(event['details'])
         today = date.today()
         dates = [date.fromisoformat(p['date']) for p in plans if SEARCH_START.isoformat() <= p['date'] <= today.isoformat()]

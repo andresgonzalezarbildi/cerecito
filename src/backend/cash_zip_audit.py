@@ -206,7 +206,7 @@ def audit_zip(store, content):
         review = review_movements(store)
         catalog = {(row['kind'], row['code']): row['name'] for row in store.catalog()}
         completed = {event['movement_id'] for event in execution_events(store, company)
-                     if event['action'] != 'execution_error'}
+                     if event['action'] not in {'execution_error', 'preflight_review'}}
         completed.update(review['covered_fee_rows'])
         movements = [item for item in review['movements'] if start <= item['date'] <= end
                      and not item.get('fee_group')]

@@ -50,7 +50,7 @@ function catalogCode(list, value) {
 function approvedIds() {
   const completed = new Set(data.execution.filter(event => ['verified', 'recorded_review'].includes(event.action)).map(event => event.movement_id));
   return data.movements.filter(item => item.review.plan && !item.review.skipped && !completed.has(item.id) &&
-    !item.fee_group && !item.marked_green && !item.individual_bank_fee && !item.review.plan.individual_fee)
+    !item.fee_group && !item.colors?.length && !item.individual_bank_fee && !item.review.plan.individual_fee)
     .map(item => item.id);
 }
 
@@ -84,7 +84,7 @@ function renderResults() {
     const {movement_id: id, action, details} = event;
     if (action === 'retry_deleted_receipt' || action === 'verified' || action === 'recorded_review') {
       progress.delete(id);
-    } else if (action !== 'execution_error') {
+    } else if (!['execution_error', 'preflight_review'].includes(action)) {
       progress.set(id, {...progress.get(id), ...details, action});
     }
   }
@@ -123,6 +123,7 @@ function renderResults() {
     const state = verified ? (item.existing ? 'Ya existía en Zeta' : 'Cargado y verificado') :
       recorded ? 'Cargado · revisar' :
       partialLoad ? 'Carga parcial' :
+      event?.action === 'preflight_review' ? 'Excluido en el cotejo' :
       event?.action === 'execution_error' ? 'Requiere revisión' : 'Pendiente de verificar';
     if (partialLoad) partial++;
     else if (!verified) pending++;
@@ -172,9 +173,9 @@ function renderPlan() {
   const statusOf = movement => {
     const action = latest.get(movement.id)?.action;
     if (action === 'verified' || action === 'recorded_review') return 'processed';
-    if (movement.marked_green) return 'marked';
+    if (movement.colors?.length) return 'marked';
     if (movement.review.skipped) return 'pending';
-    if (action === 'execution_error') return 'review';
+    if (action === 'execution_error' || action === 'preflight_review') return 'review';
     return movement.review.plan ? 'approved' : 'pending';
   };
   const candidates = data.movements.filter(movement => {
@@ -241,7 +242,7 @@ function renderPlan() {
     actionCell.append(state, action, ' ', approve, ' ', skip);
     const event = latest.get(movement.id);
     const terminal = ['verified', 'recorded_review'].includes(event?.action);
-    const needsReview = ['execution_error', 'recorded_review'].includes(event?.action);
+    const needsReview = ['execution_error', 'preflight_review', 'recorded_review'].includes(event?.action);
     const update = () => {
       const cash = account.value === 'Caja Principal';
       const receipt = operation.value === 'receipt';
@@ -255,18 +256,18 @@ function renderPlan() {
         Number(amount.value) === Number(saved.amount) && currency.value === saved.currency &&
         account.value === saved.account;
       const skipped = movement.review.skipped;
-      row.dataset.state = movement.marked_green || skipped ? 'skipped' : needsReview ? 'review' :
+      row.dataset.state = movement.colors?.length || skipped ? 'skipped' : needsReview ? 'review' :
         unchanged || terminal ? 'approved' : 'pending';
       state.textContent = terminal ? (event.action === 'verified' ? 'Verificado' : 'Cargado · revisar') :
-        movement.marked_green ? 'Marcado en verde · excluido de la carga' :
+        movement.colors?.length ? 'Marcado en el Excel · excluido de la carga' :
           skipped ? 'Pendiente · salteado' : needsReview ? 'Requiere revisión' : unchanged ? 'Aprobado' : 'Pendiente';
       approve.textContent = 'Confirmar';
-      approve.hidden = Boolean(unchanged) || Boolean(skipped) || terminal || movement.marked_green;
+      approve.hidden = Boolean(unchanged) || Boolean(skipped) || terminal || movement.colors?.length;
       approve.disabled = executing ||
-        data.execution.some(event => event.movement_id === movement.id && event.action !== 'execution_error') ||
+        data.execution.some(event => event.movement_id === movement.id && !['execution_error', 'preflight_review'].includes(event.action)) ||
         !code || !amount.value || !amount.validity.valid;
       skip.textContent = skipped ? 'Volver a incluir' : 'Saltear';
-      skip.hidden = terminal || movement.marked_green;
+      skip.hidden = terminal || movement.colors?.length;
       skip.disabled = executing;
     };
     const setAccounts = preferred => {
@@ -402,7 +403,7 @@ async function refresh() {
       covered.has(fee.id) ? 'Incluida en un grupo anterior' :
       fee.colors?.length ? 'Marcada en el Excel' :
       fee.review.skipped ? 'Salteada' :
-      event?.action === 'recorded_review' || event?.action === 'execution_error' ? 'Requiere revisión' :
+      ['recorded_review', 'execution_error', 'preflight_review'].includes(event?.action) ? 'Requiere revisión' :
       plan ? 'Confirmada' : 'Pendiente';
     if (!blocked && !['verified', 'recorded_review'].includes(event?.action)) {
       const button = document.createElement('button');
@@ -477,19 +478,19 @@ async function executeSelected(ids, feeIds) {
     ids.length ? ids.length + (ids.length === 1 ? ' movimiento confirmado' : ' movimientos confirmados') : '',
     feeIds.length ? feeIds.length + (feeIds.length === 1 ? ' comisión pendiente' : ' comisiones pendientes') : '',
   ].filter(Boolean).join(' y ');
-  if (!window.confirm('Cargar ' + description + ' en Zeta. ¿Continuar?')) return;
+  if (!window.confirm('Cotejar ' + description + ' con Zeta y cargar solo los faltantes. ¿Continuar?')) return;
   lastBatch = {ids: batchIds, start: data.execution.length};
   resultScope.querySelector('option[value="batch"]').disabled = false;
   resultScope.value = 'batch';
   executing = true;
   updateZetaButtons();
-  statusMessage.textContent = 'Cargando y verificando movimientos en Zeta…';
+  statusMessage.textContent = 'Cotejando la última planilla con Zeta antes de cargar…';
   batchStatus.textContent = statusMessage.textContent;
   try {
-    const result = await request('execute', {ids, fee_ids: feeIds});
+    const result = await request('execute', {ids, fee_ids: feeIds, workbook_id: data.workbook_id});
     statusMessage.textContent = result.error ? 'Lote detenido · ' + result.error :
-      result.requires_review ? 'Lote terminado · ' + result.requires_review + ' para revisar.' :
-      'Carga y verificación terminadas.';
+      'Lote terminado · ' + result.loaded + ' cargados · ' +
+      result.preflight_excluded + ' excluidos en el cotejo · ' + result.requires_review + ' para revisar.';
     if (result.fee_warning) statusMessage.textContent += ' ' + result.fee_warning;
   } catch (error) {
     statusMessage.textContent = error.message;
@@ -585,8 +586,12 @@ file.addEventListener('change', async () => {
     const content = await readFileContent(selected);
     const result = await request('import', {filename: selected.name, content});
     await refresh();
+    lastBatch = null;
+    resultScope.querySelector('option[value="batch"]').disabled = true;
+    resultScope.value = 'history';
+    renderResults();
     statusMessage.textContent = result.inserted + ' movimientos importados · ' + result.duplicates + ' ya importados · ' +
-      result.marked_green + ' marcados en verde excluidos de la carga';
+      data.movements.filter(item => item.colors?.length).length + ' marcados en el Excel excluidos de la carga';
   } catch (error) {
     statusMessage.textContent = error.message || 'No se pudo leer el archivo.';
   } finally {

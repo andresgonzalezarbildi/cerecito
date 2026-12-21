@@ -56,9 +56,9 @@ def theme_colors(workbook):
     return [colors.get(name) for name in names]
 
 
-def movement_colors(cells, cash, indexed, theme):
+def movement_colors(cells, indexed, theme):
     colors = set()
-    for column, cell in enumerate(cells[:5]):
+    for cell in cells[:5]:
         if not getattr(cell, 'has_style', False) or cell.fill.patternType != 'solid':
             continue
         fill = cell.fill.fgColor
@@ -70,11 +70,17 @@ def movement_colors(cells, cash, indexed, theme):
             color = theme[fill.theme] if fill.theme < len(theme) else None
         else:
             color = None
-        if not color or color.upper() == 'FFFFFF' or fill.tint in {-1, 1}:
+        if not color or fill.tint == 1:
             continue
-        if is_green(color) or (cell.value is not None and fill.type == 'rgb' and
-                               1 <= column < (4 if cash else 5)):
-            colors.add(color.upper())
+        color = color.upper()
+        if fill.tint == -1:
+            color = '000000'
+        elif color == 'FFFFFF':
+            if fill.tint >= 0:
+                continue
+            shade = round(255 * (1 + fill.tint))
+            color = f'{shade:02X}' * 3
+        colors.add(color)
     return sorted(colors)
 
 
@@ -146,7 +152,7 @@ def read_movements(content, filename):
                 direction = 'in' if signed > 0 else 'out'
                 concept = str(row[1 if cash else 4] or '').strip()
                 category = str(row[5] or '') if len(row) > 5 else ''
-                references = re.findall(r'(?i)\bf\s*(\d+)\b', concept) if cash else []
+                references = re.findall(r'(?i)\bf\s*/?\s*(\d+)\b', concept) if cash else []
                 item = {
                     'filename': filename, 'sheet': sheet.title,
                     'row': number, 'date': row[0].isoformat()[:10],
@@ -157,7 +163,7 @@ def read_movements(content, filename):
                               else classify(folded(category), signed)),
                     'references': references,
                     'cells': [value.isoformat() if isinstance(value, date) else value for value in row],
-                    'colors': movement_colors(cells, cash, workbook._colors, theme),
+                    'colors': movement_colors(cells, workbook._colors, theme),
                 }
                 key = movement_key(item)
                 occurrences[key] += 1
@@ -175,7 +181,6 @@ def read_movements(content, filename):
 def import_movements(store, filename, content):
     company = store.company()
     movements = read_movements(content, filename)
-    includes_marks = any(item['colors'] for item in movements)
     inserted = 0
     digest = sha256(content).hexdigest()
     directory = store.directory / 'entrada/caja'
@@ -190,6 +195,7 @@ def import_movements(store, filename, content):
         finally:
             temporary.unlink(missing_ok=True)
     source_rows = []
+    colors = {}
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         existing = {}
@@ -204,11 +210,14 @@ def import_movements(store, filename, content):
             matches = existing.get(key, [])
             index = occurrences[key]
             occurrences[key] += 1
+            source_id = matches[index]['id'] if index < len(matches) else item['id']
+            if item['colors']:
+                colors[source_id] = item['colors']
             if index < len(matches):
                 original = matches[index]
                 source_rows.append([original['id'], item['sheet'], item['row']])
-                if includes_marks and original.get('colors') != item['colors']:
-                    original['colors'] = item['colors']
+                if any(original.get(key) != item[key] for key in ('colors', 'filename', 'sheet', 'row')):
+                    original.update({key: item[key] for key in ('colors', 'filename', 'sheet', 'row')})
                     db.execute('UPDATE cash_movements SET original=? WHERE company=? AND movement_id=?',
                                (json.dumps(original, ensure_ascii=False), company, original['id']))
                 continue
@@ -224,7 +233,7 @@ def import_movements(store, filename, content):
                     (company, item['id'], payload),
                 )
                 inserted += 1
-        metadata = {'filename': Path(filename).name, 'digest': digest, 'rows': source_rows}
+        metadata = {'filename': Path(filename).name, 'digest': digest, 'rows': source_rows, 'colors': colors}
         db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'workbook_import',?)",
                    (company, digest, json.dumps(metadata, ensure_ascii=False)))
     return {'inserted': inserted, 'duplicates': len(movements) - inserted,
@@ -239,8 +248,9 @@ def review_movements(store):
             for name in {folded(name) for name in [row['name'], *row.get('synonyms', [])]}:
                 catalog_names.setdefault(name, []).append(row['code'])
     with store.connect() as db:
-        workbook = db.execute("SELECT 1 FROM cash_events WHERE company=? AND action='workbook_import' LIMIT 1",
-                              (company,)).fetchone()
+        db.execute('BEGIN')
+        workbook, source, source_rows = latest_workbook(db, company)
+        colors = workbook_colors(store, source) if workbook else {}
         rows = db.execute('SELECT original, review FROM cash_movements WHERE company=? ORDER BY rowid DESC', (company,))
         suppliers = {
             (row['account'], row['concept']): row['supplier']
@@ -253,6 +263,12 @@ def review_movements(store):
         movements = []
         for row in rows:
             item = json.loads(row['original'])
+            if not item.get('fee_group'):
+                position = source_rows.get(item['id'])
+                if position is None:
+                    continue
+                item.update(filename=source['filename'], sheet=position[0], row=position[1],
+                            colors=colors.get(item['id'], []))
             item['marked_green'] = marked_green(item)
             if is_bank_fee(item['account'], item['direction'], item['concept']):
                 item['group'] = 'bank_fee'
@@ -266,7 +282,8 @@ def review_movements(store):
             movements.append(item)
         covered = covered_fee_rows(db, company, movements)
     return {'movements': movements, 'groups': GROUPS, 'bank_fees': group_bank_fees(movements),
-            'covered_fee_rows': sorted(covered), 'has_workbook': bool(workbook)}
+            'covered_fee_rows': sorted(covered), 'has_workbook': workbook is not None,
+            'workbook_id': workbook['rowid'] if workbook else None}
 
 
 def covered_fee_rows(db, company, movements):
@@ -277,37 +294,63 @@ def covered_fee_rows(db, company, movements):
             for source in item.get('fee_group', [])}
 
 
+def latest_workbook(db, company):
+    row = db.execute(
+        "SELECT rowid, details FROM cash_events WHERE company=? AND action='workbook_import' "
+        "ORDER BY rowid DESC LIMIT 1", (company,),
+    ).fetchone()
+    if row is None:
+        return None, None, {}
+    source = json.loads(row['details'])
+    return row, source, {key: (sheet, number) for key, sheet, number in source['rows']}
+
+
+def workbook_colors(store, source, content=None):
+    if 'colors' in source:
+        return source['colors']
+    if content is None:
+        content = (store.directory / 'entrada/caja' / (source['digest'] + '.xlsx')).read_bytes()
+    colors = {}
+    for item, (key, sheet, number) in zip(
+            read_movements(content, source['filename']), source['rows'], strict=True):
+        if (item['sheet'], item['row']) != (sheet, number):
+            raise ValueError('La última importación no coincide con las filas del Excel.')
+        if item['colors']:
+            colors[key] = item['colors']
+    return colors
+
+
 def marked_workbook(store):
     company = store.company()
     with store.connect() as db:
-        imported = db.execute(
-            "SELECT details FROM cash_events WHERE company=? AND action='workbook_import' ORDER BY rowid DESC LIMIT 1",
-            (company,),
-        ).fetchone()
-        if not imported:
-            raise ValueError('Importá nuevamente el Excel original para descargar una copia marcada.')
-        source = json.loads(imported['details'])
-        events = {row['movement_id']: (row['action'], json.loads(row['details'])) for row in db.execute(
-            "SELECT movement_id,action,details FROM cash_events WHERE company=? "
-            "AND action IN ('verified','recorded_review') ORDER BY rowid", (company,))}
-        loaded = {key for key, (action, details) in events.items() if action == 'verified' and not details.get('existing')}
-        for row in db.execute('SELECT movement_id,original FROM cash_movements WHERE company=?', (company,)):
-            if row['movement_id'] in loaded:
-                loaded.update(ref['id'] for ref in json.loads(row['original']).get('fee_group', []))
+        db.execute('BEGIN')
+        workbook, source, positions = latest_workbook(db, company)
+        if workbook is None:
+            raise ValueError('Importá primero el Excel de Caja y bancos.')
+        events = db.execute(
+            "SELECT movement_id,action,details FROM cash_events WHERE company=? AND rowid>? "
+            "AND action IN ('verified','recorded_review','retry_deleted_receipt') ORDER BY rowid",
+            (company, workbook['rowid']),
+        )
+        latest = {row['movement_id']: (row['action'], json.loads(row['details'])) for row in events}
+        loaded = {key for key, (action, details) in latest.items()
+                  if action == 'verified' and not details.get('existing')}
+    original = (store.directory / 'entrada/caja' / (source['digest'] + '.xlsx')).read_bytes()
     marks = {}
-    for key, sheet, number in source['rows']:
-        if key in loaded:
-            marks.setdefault(sheet, set()).add(str(number))
-    original = store.directory / 'entrada/caja' / (source['digest'] + '.xlsx')
+    if loaded & positions.keys():
+        painted = workbook_colors(store, source, original)
+        for key, (sheet, number) in positions.items():
+            if key in loaded and key not in painted:
+                marks.setdefault(sheet, set()).add(str(number))
     return Path(source['filename']).stem + ' - cargados.xlsx', highlight_workbook(original, marks)
 
 
 def highlight_workbook(original, marks):
     """Change the cell fill without rewriting values, formulas or other workbook parts."""
     if not marks:
-        return original.read_bytes()
+        return original
     output = BytesIO()
-    with ZipFile(original) as source:
+    with ZipFile(BytesIO(original)) as source:
         def xml(path):
             return minidom.parseString(source.read(path))
 
@@ -470,8 +513,11 @@ def approve_plan(store, data):
         if row is None:
             raise ValueError('No se encontró el movimiento.')
         original = json.loads(row['original'])
-        if marked_green(original):
-            raise ValueError('El movimiento está marcado en verde en el Excel.')
+        _, source, source_rows = latest_workbook(db, company)
+        if data['id'] not in source_rows:
+            raise ValueError('El movimiento no pertenece al último Excel importado.')
+        if data['id'] in workbook_colors(store, source):
+            raise ValueError('El movimiento está marcado con color en el Excel.')
         if operation != 'receipt':
             description = original['concept'].strip()
             if not description:
