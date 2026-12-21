@@ -4,11 +4,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 from tempfile import TemporaryDirectory
 
-from cash_audit import EXPORTS, open_export_listing, read_export
+from cash_audit import EXPORTS, download_cash_report, open_export_listing, read_export
 from cash_movements import BANK_ACCOUNTS, folded
 from conciliar import amount, number, read_excel
 from search_scope import SEARCH_START
-from zeta_export import apply_export_filters, download_excel, validate_export
+from zeta_export import validate_export
 from zeta_session import PURCHASES
 
 
@@ -20,15 +20,14 @@ def load_reports(page, config, company, directory, start, end, operations):
             listing, label, identity = EXPORTS[op] if op != 'purchase' else (PURCHASES, 'Compras', None)
             try:
                 open_export_listing(page, listing, label, config, company)
-                apply_export_filters(page, start.isoformat(), end.isoformat())
-                filename = download_excel(page, temp, lambda: False, timeout=90)
+                filename = download_cash_report(page, temp, start, end)
                 if op == 'purchase':
                     validate_export(filename, start=start.isoformat(), end=end.isoformat())
                     reports[op], _ = read_excel(filename, allow_empty=True)
                 else:
                     reports[op] = read_export(filename, identity, start.isoformat(), end.isoformat())
             except Exception as error:
-                raise ValueError(f'No se inició la carga. No se pudo cotejar {label} en Zeta. '
+                raise ValueError(f'No se pudo cotejar {label} en Zeta. '
                                  f'{str(error).splitlines()[0]}') from error
     return reports
 
@@ -75,7 +74,7 @@ def fee_availability(movements, bank_counts, reserved):
     return available, blocked
 
 
-def check_batch(page, config, company, directory, movements, approved, suppliers, reserved):
+def check_batch(page, config, company, directory, movements, approved, suppliers, reserved, owned_receipts=()):
     today = date.today()
     valid, blocked = [], {}
     for item in approved:
@@ -89,16 +88,24 @@ def check_batch(page, config, company, directory, movements, approved, suppliers
     start = max(SEARCH_START, date.fromisoformat(min(item['date'] for item in valid)) - timedelta(days=3))
     end = min(today, date.fromisoformat(max(item['date'] for item in valid)) + timedelta(days=3))
     ordinary = [item for item in valid if not individual_fee(item)]
-    operations = ['bank']
     if ordinary:
-        operations += ['receipt', 'cash', 'purchase']
         start = max(SEARCH_START, start.replace(day=1))
 
-    reports = {op: [] for op in operations}
+    reports = defaultdict(list)
+    aux_error = None
     while start <= end:
         last = min(start + timedelta(days=364), end)
-        for op, rows in load_reports(page, config, company, directory, start, last, operations).items():
-            reports[op].extend(rows)
+        bank = load_reports(page, config, company, directory, start, last, ['bank'])
+        reports['bank'].extend(bank['bank'])
+        if ordinary and aux_error is None:
+            try:
+                auxiliary = load_reports(page, config, company, directory, start, last,
+                                         ['receipt', 'cash', 'purchase'])
+            except ValueError as error:
+                aux_error = str(error)
+            else:
+                for op in ('receipt', 'cash', 'purchase'):
+                    reports[op].extend(auxiliary[op])
         start = last + timedelta(days=1)
 
     bank_counts = Counter((row['date'], row['identity'], row['currency'], row['amount'])
@@ -122,6 +129,10 @@ def check_batch(page, config, company, directory, movements, approved, suppliers
                 checked.append((item, live_fees[item_id]))
             else:
                 blocked[item_id] = fee_blocks.get(item_id, 'Esta comisión requiere revisión antes de la carga.')
+            continue
+
+        if aux_error:
+            blocked[item_id] = aux_error
             continue
 
         plan = item['review']['plan']
@@ -151,7 +162,10 @@ def check_batch(page, config, company, directory, movements, approved, suppliers
             for row in purchases
         )
         cash_match = cash_match and (not account or plan['account'] == 'Caja Principal')
-        if bank_match or cash_match or receipt_match or purchase_match:
+        # El recibo parcial identificado se reabre por ID y verifica su vínculo antes de guardar.
+        resume_receipt = (item_id in owned_receipts and plan.get('operation', 'receipt') == 'receipt'
+                          and plan['account'] != 'Caja Principal' and not bank_match)
+        if not resume_receipt and (bank_match or cash_match or receipt_match or purchase_match):
             sources = []
             if bank_match:
                 sources.append('Banco')

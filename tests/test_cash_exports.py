@@ -10,7 +10,7 @@ from zipfile import ZipFile
 from openpyxl import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/backend'))
-from cash_audit import BANK_LIST, CASH_LIST, HOST, PURCHASES, RECEIPTS, download_monthly_exports
+from cash_audit import BANK_LIST, CASH_LIST, HOST, PURCHASES, RECEIPTS, StaleExport, download_cash_report, download_monthly_exports
 from workspace_store import Store
 
 
@@ -35,8 +35,9 @@ class CashExportTests(unittest.TestCase):
                 self.assertIs(active_page, page)
                 label, column = reports[page.url.removeprefix(HOST)]
                 workbook = Workbook()
+                workbook.active.append([date(2028, 2, 1), 'al', date(2028, 2, 15)])
                 workbook.active.append(['Fecha', 'Comprobante', 'Nº', column, 'Moneda', 'Total'])
-                workbook.active.append([date(2028, 2, 29), 'Egreso', 1, 'Prueba', 'UYU', 100])
+                workbook.active.append([date(2028, 2, 15), 'Egreso', 1, 'Prueba', 'UYU', 100])
                 filename = Path(folder) / f'{label}.xlsx'
                 workbook.save(filename)
                 downloaded[f'{label}-2028-02.xlsx'] = filename.read_bytes()
@@ -53,7 +54,7 @@ class CashExportTests(unittest.TestCase):
                 filename, content = download_monthly_exports(store)
 
             self.assertEqual(filename, 'Zeta-2028-02.zip')
-            self.assertEqual(filters.call_args_list, [call(page, '01/02/28', '29/02/28')] * 4)
+            self.assertEqual(filters.call_args_list, [call(page, '01/02/28', '15/02/28')] * 4)
             self.assertEqual(export.call_count, 4)
             connect.assert_called_once()
             prepare.assert_not_called()
@@ -61,3 +62,33 @@ class CashExportTests(unittest.TestCase):
             with ZipFile(BytesIO(content)) as bundle:
                 self.assertEqual(set(bundle.namelist()), {f'{label}-2028-02.xlsx' for label, _ in reports.values()})
                 self.assertEqual({name: bundle.read(name) for name in bundle.namelist()}, downloaded)
+
+
+    def test_retries_stale_filter_and_rejects_incomplete_period(self):
+        start, end = date(2026, 12, 1), date(2026, 12, 21)
+        page = MagicMock(url=HOST + BANK_LIST)
+        with TemporaryDirectory() as directory:
+            stale = Path(directory) / 'filtrado.xlsx'
+            complete = Path(directory) / 'completo.xlsx'
+            incomplete = Path(directory) / 'incompleto.xlsx'
+            for target, scope, filter_text in [
+                (stale, [date(2026, 12, 14), 'al', date(2026, 12, 14)], 'Meta'),
+                (complete, [start, 'al', end], ''),
+                (incomplete, [start, 'al', date(2026, 12, 18)], ''),
+            ]:
+                workbook = Workbook()
+                workbook.active.append(scope)
+                if filter_text:
+                    workbook.active.append(['Filter', filter_text])
+                workbook.active.append(['Fecha', 'Comprobante', 'Nº Cuenta', 'Moneda', 'Total'])
+                workbook.save(target)
+            with patch('cash_audit.apply_export_filters'), \
+                 patch('cash_audit.download_excel', side_effect=[stale, complete]) as download:
+                self.assertEqual(download_cash_report(page, directory, start, end), complete)
+                self.assertEqual(download.call_count, 2)
+                self.assertEqual(page.evaluate.call_count, 2)
+            with patch('cash_audit.apply_export_filters'), \
+                 patch('cash_audit.download_excel', return_value=incomplete) as download:
+                with self.assertRaisesRegex(StaleExport, 'período completo'):
+                    download_cash_report(page, directory, start, end)
+                self.assertEqual(download.call_count, 2)

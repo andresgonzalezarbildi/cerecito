@@ -21,6 +21,7 @@ DAY = date(2026, 12, 8)
 
 def excel(rows):
     workbook = Workbook()
+    workbook.active.append([date(2026, 12, 1), 'al', date(2026, 12, 21)])
     for row in rows:
         workbook.active.append(row)
     output = BytesIO()
@@ -84,14 +85,14 @@ class CashZipAuditTests(unittest.TestCase):
                 self.assertEqual(cash.row_dimensions[row].outlineLevel, 1)
             self.assertEqual(cash['A4'].value, 'Posible duplicado')
             self.assertEqual([cash['H5'].value, cash['H6'].value],
-                             ['Caja · Nº 12 · fila 2', 'Caja · Nº 13 · fila 3'])
+                             ['Caja · Nº 12 · fila 3', 'Caja · Nº 13 · fila 4'])
             self.assertEqual(workbook['Banco']['A4'].value, 'Faltante')
             self.assertEqual(workbook['Banco']['F5'].value, 75)
             self.assertEqual(workbook['Compras']['A4'].value, 'Mal cargado')
             self.assertEqual(workbook['Compras']['F5'].value, 80)
             self.assertEqual(workbook['Compras']['K5'].value, 70)
             self.assertEqual(workbook['Recibos']['A4'].value, 'Mal cargado')
-            self.assertEqual(workbook['Recibos']['H5'].value, 'Recibos · Nº 91 · fila 2')
+            self.assertEqual(workbook['Recibos']['H5'].value, 'Recibos · Nº 91 · fila 3')
             self.assertEqual(workbook['Recibos']['K5'].value, 120)
             with store.connect() as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM cash_events WHERE action LIKE 'zip_audit%'").fetchone())

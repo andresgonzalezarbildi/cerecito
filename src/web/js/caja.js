@@ -491,6 +491,9 @@ async function executeSelected(ids, feeIds) {
     statusMessage.textContent = result.error ? 'Lote detenido · ' + result.error :
       'Lote terminado · ' + result.loaded + ' cargados · ' +
       result.preflight_excluded + ' excluidos en el cotejo · ' + result.requires_review + ' para revisar.';
+    if (result.preflight_excluded) {
+      statusMessage.textContent += ' El motivo de cada exclusión figura en Resultados de carga.';
+    }
     if (result.fee_warning) statusMessage.textContent += ' ' + result.fee_warning;
   } catch (error) {
     statusMessage.textContent = error.message;

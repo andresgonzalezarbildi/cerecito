@@ -1,5 +1,5 @@
 """Ejecución de recibos aprobados en la sesión abierta de Zeta."""
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import json
@@ -330,6 +330,14 @@ def execute_approved(store, movement_ids, fee_ids=(), workbook_id=None):
     with process_lock(store.directory / 'estado/bot.lock'):
         store.assert_idle()
         events = execution_events(store, company)
+        histories = defaultdict(list)
+        for event in events:
+            if event['action'] == 'retry_deleted_receipt':
+                histories[event['movement_id']].clear()
+            elif event['action'] not in {'execution_error', 'preflight_review'}:
+                histories[event['movement_id']].append(event)
+        owned_receipts = {key for key, history in histories.items()
+                          if any(event['details'].get('receipt_id') for event in history)}
         verified = {event['movement_id'] for event in events if event['action'] in {'verified', 'recorded_review'}}
         requested = set(movement_ids)
         requested_fees = set(fee_ids)
@@ -378,7 +386,7 @@ def execute_approved(store, movement_ids, fee_ids=(), workbook_id=None):
             if urlsplit(page.url).hostname != urlsplit(HOST).hostname:
                 raise ValueError('Abrí Zeta en el Chrome de Cerecito.')
             checked, blocked = check_batch(page, config, company, store.directory / 'salida',
-                                           review['movements'], approved, suppliers, verified | covered)
+                                           review['movements'], approved, suppliers, verified | covered, owned_receipts)
             with store.connect() as db:
                 for item in approved:
                     if item['id'] not in blocked:
@@ -390,14 +398,10 @@ def execute_approved(store, movement_ids, fee_ids=(), workbook_id=None):
             requires_review = len(blocked)
             fees_recorded = Counter()
             loaded = 0
-            for item, fee_existing in sorted(checked, key=lambda pair: (pair[0]['date'], pair[0]['row'])):
+            for item, fee_existing in sorted(
+                    checked, key=lambda pair: (pair[1] is None, pair[0]['date'], pair[0]['row'])):
                 item_id = item['id']
-                history = [event for event in events if event['movement_id'] == item_id and
-                           event['action'] not in {'execution_error', 'preflight_review'}]
-                for index in range(len(history) - 1, -1, -1):
-                    if history[index]['action'] == 'retry_deleted_receipt':
-                        history = history[index + 1:]
-                        break
+                history = histories[item_id]
                 details = dict(item['review']['plan'], date=item['date'], sheet=item['sheet'], row=item['row'])
 
                 # An interrupted operation must be reconciled against the box used at its first save.

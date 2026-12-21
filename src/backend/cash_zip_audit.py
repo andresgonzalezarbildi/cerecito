@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
-from cash_audit import EXPORTS, read_export
+from cash_audit import EXPORTS, export_period, read_export
 from cash_execution import execution_events
 from cash_movements import BANK_ACCOUNTS, folded, review_movements
 from conciliar import amount, cfe_kind, credit_kind, currency, match_zeta, number, read_excel, supplier_match
@@ -43,9 +43,20 @@ def read_zip(content):
         raise ValueError('No se pudo leer el ZIP de reportes de Zeta.') from error
     if len(months) != 1:
         raise ValueError('Los cuatro Excel deben corresponder al mismo mes.')
-    start = date.fromisoformat(months.pop() + '-01')
-    end = start.replace(day=monthrange(start.year, start.month)[1])
-    start, end = start.isoformat(), end.isoformat()
+    first = date.fromisoformat(months.pop() + '-01')
+    month_end = first.replace(day=monthrange(first.year, first.month)[1]).isoformat()
+    start = first.isoformat()
+    periods = set()
+    for op, file in files.items():
+        try:
+            periods.add(export_period(file))
+        except ValueError as error:
+            raise ValueError(f'{REPORTS[op]}. {error}') from error
+    if len(periods) != 1:
+        raise ValueError('Los cuatro Excel deben cubrir el mismo período.')
+    beginning, end = periods.pop()
+    if beginning != start or end > month_end:
+        raise ValueError('Los cuatro Excel deben comenzar el primer día del mes del ZIP.')
     reports = {}
     for op, file in files.items():
         if op == 'purchase':

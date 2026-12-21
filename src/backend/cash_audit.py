@@ -1,6 +1,5 @@
 """Conciliación de Caja y bancos. Solo consulta y exportación en Zeta."""
 import base64
-from calendar import monthrange
 from collections import Counter
 import csv
 from datetime import date, timedelta
@@ -9,6 +8,7 @@ from io import BytesIO, StringIO
 import json
 import re
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from openpyxl import load_workbook
@@ -34,6 +34,57 @@ EXPORTS = {
     'cash': (CASH_LIST, 'Caja', 'CONCEPTO'),
     'bank': (BANK_LIST, 'Banco', normal('Nº Cuenta')),
 }
+
+
+class StaleExport(ValueError):
+    pass
+
+
+def export_period(filename):
+    workbook = load_workbook(filename, read_only=True, data_only=True)
+    try:
+        period = None
+        for cells in workbook.active.iter_rows(max_row=15, values_only=True):
+            label = normal(cells[0])
+            if label == 'FECHA':
+                break
+            if label in {'FILTER', 'FILTRO'} and any(str(value or '').strip() for value in cells[1:]):
+                filters = ', '.join(str(value).strip().rstrip('.') for value in cells[1:] if value)
+                raise StaleExport(f'Zeta mantuvo un filtro de búsqueda: {filters}.')
+            if len(cells) >= 3 and normal(cells[1]) == 'AL':
+                start, end = excel_date(cells[0]), excel_date(cells[2])
+                if start and end and start <= end:
+                    period = (start, end)
+        if period is None:
+            raise StaleExport('El Excel de Zeta no confirma las fechas del reporte.')
+        return period
+    finally:
+        workbook.close()
+
+
+def download_cash_report(page, directory, start, end):
+    """Confirmar los filtros en el servidor y cotejar las fechas impresas en el archivo."""
+    expected = (start.isoformat(), end.isoformat())
+    listing = path(page)
+    for attempt in range(2):
+        apply_export_filters(page, start.strftime('%d/%m/%y'), end.strftime('%d/%m/%y'))
+        with page.expect_response(lambda response: urlsplit(response.url).path == listing
+                                  and response.request.method == 'POST', timeout=60_000) as refresh:
+            page.evaluate("gx.O.executeServerEvent('REFRESH', true, null, false, false)")
+        response = refresh.value
+        response.finished()
+        if not response.ok:
+            raise ValueError('Zeta no pudo actualizar los filtros del reporte.')
+        page.wait_for_function("""() => !gx.spa.isNavigating() &&
+            (typeof gx.evt.processing !== 'boolean' || !gx.evt.processing)""", timeout=20_000)
+        filename = download_excel(page, directory, lambda: False, timeout=90)
+        try:
+            if export_period(filename) != expected:
+                raise StaleExport(f'Zeta no exportó el período completo del {start:%d/%m/%Y} al {end:%d/%m/%Y}.')
+            return filename
+        except StaleExport:
+            if attempt:
+                raise
 
 
 def read_export(filename, identity, start, end):
@@ -272,7 +323,7 @@ def open_export_listing(page, listing, label, config, company):
 def download_monthly_exports(store):
     today = date.today()
     start = today.replace(day=1)
-    end = today.replace(day=monthrange(today.year, today.month)[1])
+    end = today
     company = store.company()
     config = json.loads((store.directory / 'configuracion_zeta.json').read_text(encoding='utf-8-sig'))
     archive = BytesIO()
@@ -287,8 +338,7 @@ def download_monthly_exports(store):
             for listing, label, identity in reports:
                 try:
                     open_export_listing(page, listing, label, config, company)
-                    apply_export_filters(page, start.strftime('%d/%m/%y'), end.strftime('%d/%m/%y'))
-                    filename = download_excel(page, temp, lambda: False, timeout=90)
+                    filename = download_cash_report(page, temp, start, end)
                     if identity is None:
                         validate_export(filename, start=start.isoformat(), end=end.isoformat())
                     else:
@@ -342,8 +392,7 @@ def audit_cash(store):
                 for op, (listing, label, identity) in EXPORTS.items():
                     try:
                         open_export_listing(page, listing, label, config, company)
-                        apply_export_filters(page, cursor.strftime('%d/%m/%y'), last.strftime('%d/%m/%y'))
-                        filename = download_excel(page, temp, lambda: False, timeout=90)
+                        filename = download_cash_report(page, temp, cursor, last)
                         exports[op].extend(read_export(filename, identity, cursor.isoformat(), last.isoformat()))
                         bundle.write(filename, f'{label}-{cursor}-a-{last}.xlsx')
                     except Exception as error:

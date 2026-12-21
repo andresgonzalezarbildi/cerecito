@@ -36,6 +36,10 @@ def cash_workbook(marked=False):
     return output.getvalue()
 
 
+def empty_reports(page, config, company, directory, start, end, operations):
+    return {op: [] for op in operations}
+
+
 class CashMovementTests(unittest.TestCase):
     def test_reimported_marks_exclude_previously_approved_movements(self):
         with TemporaryDirectory() as directory:
@@ -73,7 +77,7 @@ class CashMovementTests(unittest.TestCase):
             page.locator.return_value.inner_text.return_value = 'RUT: 000000000001'
             with patch('cash_execution.sync_playwright'), patch('cash_execution.connect_chrome'), \
                  patch('cash_execution.choose_page', return_value=page), \
-                 patch('cash_preflight.load_reports', return_value={}), \
+                 patch('cash_preflight.load_reports', side_effect=empty_reports), \
                  patch('cash_execution.run_payment') as payment, \
                  patch('cash_execution.run_standalone') as standalone:
                 self.assertTrue(execute_approved(store, list(plans))['completed'])
@@ -118,7 +122,7 @@ class CashMovementTests(unittest.TestCase):
 
             with patch('cash_execution.sync_playwright'), patch('cash_execution.connect_chrome') as connect, \
                  patch('cash_execution.choose_page', return_value=page), \
-                 patch('cash_preflight.load_reports', return_value={}), \
+                 patch('cash_preflight.load_reports', side_effect=empty_reports), \
                  patch('cash_execution.run_payment', side_effect=finish_payment) as payment, \
                  patch('cash_execution.run_standalone', side_effect=finish_fee) as standalone:
                 result = execute_approved(store, [payment_id], [fee_id, marked_id])
@@ -241,10 +245,84 @@ class CashMovementTests(unittest.TestCase):
             with patch('cash_execution.sync_playwright'), patch('cash_execution.connect_chrome'), \
                  patch('cash_execution.choose_page', return_value=page), \
                  patch('cash_execution.run_payment') as payment:
-                with patch('cash_preflight.load_reports', return_value={'receipt': [receipt]}):
+                def reports(*args):
+                    return {op: [receipt] if op == 'receipt' else [] for op in args[-1]}
+
+                with patch('cash_preflight.load_reports', side_effect=reports):
                     result = execute_approved(store, [item['id']], workbook_id=review['workbook_id'])
                 self.assertEqual(result['preflight_excluded'], 1)
                 with patch('cash_preflight.load_reports', side_effect=ValueError('No se pudo cotejar Banco')):
                     with self.assertRaisesRegex(ValueError, 'No se pudo cotejar'):
                         execute_approved(store, [item['id']], workbook_id=review['workbook_id'])
                 payment.assert_not_called()
+
+
+    def test_receipt_export_failure_does_not_block_verified_fee(self):
+        with TemporaryDirectory() as directory:
+            store = Store(directory)
+            store.configure({'rut': '000000000001'})
+            store.import_catalog([
+                {'kind': 'concept', 'code': 'GB', 'name': 'Gastos bancarios'},
+                {'kind': 'supplier', 'code': 'P', 'name': 'Proveedor', 'rut': '000000000002'},
+            ])
+            book = load_workbook(BytesIO(cash_workbook()))
+            book['Itau $'].append([date(2026, 12, 8), 78.98, None, 166.02, 'Comisión'])
+            data = BytesIO()
+            book.save(data)
+            import_movements(store, 'banco.xlsx', data.getvalue())
+            items = {item['concept']: item for item in review_movements(store)['movements']}
+            payment = items['Pago proveedor']['id']
+            fee = items['Comisión']['id']
+            approve_plan(store, {'id': payment, 'supplier': 'P', 'amount': '200', 'currency': 'UYU',
+                                 'account': 'ITAU CC Pesos'})
+
+            def reports(*args):
+                if args[-1] == ['bank']:
+                    return {'bank': []}
+                raise ValueError('Recibos. Zeta mantuvo un filtro de búsqueda.')
+
+            def save_fee(page, details, item_id, concepts, checkpoint, *args):
+                checkpoint('verified', document_id=item_id)
+
+            page = MagicMock(url='https://www.zetasoftware.com/')
+            with patch('cash_execution.sync_playwright'), patch('cash_execution.connect_chrome'), \
+                 patch('cash_execution.choose_page', return_value=page), \
+                 patch('cash_preflight.load_reports', side_effect=reports), \
+                 patch('cash_execution.run_standalone', side_effect=save_fee) as standalone, \
+                 patch('cash_execution.run_payment') as save_payment:
+                result = execute_approved(store, [payment], [fee])
+            self.assertEqual(result['loaded'], 1)
+            self.assertEqual(result['preflight_excluded'], 1)
+            standalone.assert_called_once()
+            save_payment.assert_not_called()
+
+    def test_live_preflight_resumes_owned_receipt_with_missing_bank_debit(self):
+        with TemporaryDirectory() as directory:
+            store = Store(directory)
+            company = '000000000001'
+            store.configure({'rut': company})
+            store.import_catalog([{'kind': 'supplier', 'code': 'P', 'name': 'Proveedor', 'rut': '000000000002'}])
+            import_movements(store, 'caja.xlsx', cash_workbook())
+            row = next(item for item in review_movements(store)['movements'] if item['concept'] == 'Pago proveedor')
+            approve_plan(store, {'id': row['id'], 'supplier': 'P', 'amount': '200', 'currency': 'UYU',
+                                 'account': 'ITAU CC Pesos'})
+            with store.connect() as db:
+                db.execute("INSERT INTO cash_events(company,movement_id,action,details) VALUES(?,?,'receipt_saved',?)",
+                           (company, row['id'], '{"receipt_id":"123"}'))
+
+            def reports(*args):
+                result = empty_reports(*args)
+                if 'receipt' in result:
+                    result['receipt'] = [dict(date=row['date'], currency='UYU', amount=Decimal('200'),
+                                              identity='proveedor', kind='recibo de pago')]
+                return result
+
+            page = MagicMock(url='https://www.zetasoftware.com/')
+            with patch('cash_execution.sync_playwright'), patch('cash_execution.connect_chrome'), \
+                 patch('cash_execution.choose_page', return_value=page), \
+                 patch('cash_preflight.load_reports', side_effect=reports), \
+                 patch('cash_execution.run_payment') as resume:
+                result = execute_approved(store, [row['id']])
+            self.assertEqual(result['preflight_excluded'], 0)
+            resume.assert_called_once()
+            self.assertEqual(resume.call_args.args[-2:], ('receipt_saved', '123'))
