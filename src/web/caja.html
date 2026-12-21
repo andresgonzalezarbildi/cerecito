@@ -5,17 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Caja y bancos | Cerecito</title>
   <link rel="stylesheet" href="css/workflow.css">
-  <script src="js/caja.js" defer></script>
+  <script src="js/caja.js?v=3" defer></script>
 </head>
 <body>
   <header class="app-header"><a href="index.html">Volver a Cerecito</a><h1>Caja y bancos</h1></header>
   <main>
-    <p>Importá movimientos de Caja e Itaú, elegí cómo registrarlos y confirmá las filas que querés cargar.</p>
-    <label>Archivo Excel <input id="cash-file" type="file" accept=".xlsx"></label>
-    <label>Clasificación <select id="cash-filter"><option value="">Todos</option></select></label>
-    <p id="cash-status" role="status"></p>
-    <section aria-labelledby="plan-heading">
-      <h2 id="plan-heading">Plan antes de cargar en Zeta</h2>
+    <section aria-labelledby="cash-import-heading">
+      <h2 id="cash-import-heading">Planilla de Caja e Itaú</h2>
+      <input id="cash-file" type="file" accept=".xlsx" aria-label="Archivo Excel de Caja e Itaú" hidden>
+      <button type="button" id="cash-import-button" disabled>Importar Excel</button>
+      <p id="cash-workbook" aria-live="polite">Consultando el archivo activo…</p>
+      <p id="cash-status" role="status"></p>
+      <nav class="cash-navigation" aria-label="Movimientos del archivo activo">
+        <a href="#cash-plan" id="cash-plan-link">Pagos y egresos</a>
+        <a href="#cash-fees" id="cash-fees-link">Comisiones</a>
+        <a href="#cash-all" id="cash-all-link">Todos los movimientos</a>
+        <a href="#cash-results">Resultados en Zeta</a>
+      </nav>
+    </section>
+    <section id="cash-plan" aria-labelledby="plan-heading">
+      <h2 id="plan-heading">Pagos y egresos</h2>
+      <p id="plan-count"></p>
+      <p id="cash-execute-summary"></p>
       <label>Marca en el Excel
         <select id="plan-color">
           <option value="unmarked">Sin color</option>
@@ -23,7 +34,6 @@
           <option value="all">Todas</option>
         </select>
       </label>
-      <p id="plan-count"></p>
       <label>Estado
         <select id="plan-status">
           <option value="all">Todos</option>
@@ -33,17 +43,32 @@
       </label>
       <label>Ordenar
         <select id="plan-order">
-          <option value="original">Orden actual</option>
           <option value="pending">Pendientes primero</option>
+          <option value="original">Orden de la planilla</option>
           <option value="approved">Aprobadas primero</option>
         </select>
       </label>
       <button type="button" id="cash-execute" disabled>Cargar pagos y comisiones en Zeta</button>
-      <a href="#cash-results">Ver resultados de carga</a>
-      <div style="overflow-x:auto">
+      <div class="cash-table-scroll">
         <table id="cash-plan-table">
           <thead><tr><th>Fecha y origen</th><th>Tipo de operación</th><th>Proveedor o concepto</th><th>Importe</th><th>Moneda</th><th>Cuenta</th><th>Acción y aprobación</th></tr></thead>
           <tbody id="plan-rows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section id="cash-fees" aria-labelledby="cash-fees-heading">
+      <h2 id="cash-fees-heading">Comisiones bancarias</h2>
+      <p id="cash-fee-count"></p>
+      <label>Mostrar
+        <select id="cash-fee-filter">
+          <option value="all">Todas las comisiones</option>
+          <option value="pending">Para cotejar y cargar</option>
+        </select>
+      </label>
+      <div class="cash-table-scroll cash-compact-table">
+        <table>
+          <thead><tr><th>Fecha</th><th>Cuenta</th><th>Importe</th><th>Fila de origen</th><th>Estado</th></tr></thead>
+          <tbody id="bank-fee-rows"></tbody>
         </table>
       </div>
     </section>
@@ -52,7 +77,7 @@
       <button type="button" id="cash-refresh-results">Actualizar resultados</button>
       <button type="button" id="cash-download" disabled>Descargar Excel marcado</button>
       <label>Mostrar
-        <select id="cash-result-scope"><option value="history">Todo el historial</option><option value="batch" disabled>Último lote de esta ventana</option></select>
+        <select id="cash-result-scope"><option value="current">Excel activo</option><option value="history">Todo el historial</option><option value="batch" disabled>Último lote de esta ventana</option></select>
       </label>
       <label>Ordenar resultados
         <select id="cash-result-order">
@@ -72,7 +97,7 @@
     <section aria-labelledby="cash-audit-heading">
       <h2 id="cash-audit-heading">Conciliación con Zeta</h2>
       <p>Compara los movimientos aprobados con los recibos y egresos de Zeta.</p>
-      <button type="button" id="cash-audit">Descargar Excel y conciliar</button>
+      <button type="button" id="cash-audit" disabled>Descargar Excel y conciliar</button>
       <p id="cash-audit-status" role="status"></p>
       <div id="cash-audit-report" hidden class="catalog-table">
         <label>Mostrar
@@ -91,22 +116,25 @@
         </table>
       </div>
     </section>
-    <details>
-      <summary>Comisiones bancarias</summary>
-      <p>Antes de la carga, Cerecito coteja las comisiones sin marcar con Banco de Zeta. Solo carga el saldo por fecha, cuenta e importe.</p>
-      <table>
-        <thead><tr><th>Fecha</th><th>Cuenta</th><th>Importe</th><th>Fila de origen</th><th>Estado</th></tr></thead>
-        <tbody id="bank-fee-rows"></tbody>
-      </table>
-    </details>
     <datalist id="cash-suppliers"></datalist>
     <datalist id="cash-concepts"></datalist>
-    <details>
-    <summary>Revisar la clasificación de todos los movimientos</summary>
-    <table>
-      <thead><tr><th>Fecha</th><th>Cuenta</th><th>Concepto original</th><th>Movimiento</th><th>Clasificación y proveedor</th></tr></thead>
-      <tbody id="cash-rows"></tbody>
-    </table>
+    <details id="cash-all">
+      <summary>Todos los movimientos de la planilla</summary>
+      <p id="cash-all-count"></p>
+      <label>Clasificación <select id="cash-filter"><option value="">Todos</option></select></label>
+      <label>Marca en el Excel
+        <select id="cash-all-color">
+          <option value="all">Todas</option>
+          <option value="unmarked">Sin color</option>
+          <option value="marked">Con color</option>
+        </select>
+      </label>
+      <div class="cash-table-scroll cash-compact-table">
+        <table>
+          <thead><tr><th>Fecha</th><th>Hoja y fila</th><th>Concepto original</th><th>Importe</th><th>Estado</th><th>Clasificación y proveedor</th></tr></thead>
+          <tbody id="cash-rows"></tbody>
+        </table>
+      </div>
     </details>
   </main>
 </body>

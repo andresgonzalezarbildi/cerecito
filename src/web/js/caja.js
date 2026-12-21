@@ -2,6 +2,11 @@
 const statusMessage = document.querySelector('#cash-status');
 const filter = document.querySelector('#cash-filter');
 const file = document.querySelector('#cash-file');
+const importButton = document.querySelector('#cash-import-button');
+const workbookStatus = document.querySelector('#cash-workbook');
+const allMovements = document.querySelector('#cash-all');
+const allColor = document.querySelector('#cash-all-color');
+const feeFilter = document.querySelector('#cash-fee-filter');
 const rows = document.querySelector('#cash-rows');
 const suppliers = document.querySelector('#cash-suppliers');
 const concepts = document.querySelector('#cash-concepts');
@@ -20,6 +25,7 @@ const auditFilter = document.querySelector('#cash-audit-filter');
 let token;
 let data;
 let executing = false;
+let importing = false;
 let lastBatch;
 let auditing = false;
 let auditRows = [];
@@ -47,37 +53,82 @@ function catalogCode(list, value) {
   return codes.get(text) || (labels.has(text) ? text : names.get(text.toLocaleLowerCase('es')) || '');
 }
 
+function isFee(movement) {
+  return movement.individual_bank_fee || movement.review.plan?.individual_fee;
+}
+
+function isPayment(movement) {
+  const group = movement.review.group || movement.group;
+  return !movement.fee_group && !isFee(movement) && movement.direction === 'out' &&
+    ['review', 'supplier', 'other'].includes(group);
+}
+
+function completedIds() {
+  return new Set(data.execution.filter(event => ['verified', 'recorded_review'].includes(event.action))
+    .map(event => event.movement_id));
+}
+
 function approvedIds() {
-  const completed = new Set(data.execution.filter(event => ['verified', 'recorded_review'].includes(event.action)).map(event => event.movement_id));
-  return data.movements.filter(item => item.review.plan && !item.review.skipped && !completed.has(item.id) &&
-    !item.fee_group && !item.colors?.length && !item.individual_bank_fee && !item.review.plan.individual_fee)
-    .map(item => item.id);
+  const completed = completedIds();
+  return data.movements.filter(item => isPayment(item) && item.review.plan &&
+    !item.review.skipped && !item.colors?.length && !completed.has(item.id)).map(item => item.id);
 }
 
 function pendingFeeIds() {
-  const completed = new Set(data.execution.filter(event =>
-    ['verified', 'recorded_review'].includes(event.action)).map(event => event.movement_id));
-  const covered = new Set(data.covered_fee_rows || []);
-  return data.movements.filter(item => (item.individual_bank_fee || item.review.plan?.individual_fee) &&
-    !item.review.skipped && !item.colors?.length && !covered.has(item.id) && !completed.has(item.id))
-    .map(item => item.id);
+  const excluded = completedIds();
+  for (const id of data.covered_fee_rows || []) excluded.add(id);
+  return data.movements.filter(item => isFee(item) &&
+    !item.review.skipped && !item.colors?.length && !excluded.has(item.id)).map(item => item.id);
 }
 
 function zetaBusy() {
-  return executing || auditing;
+  return executing || auditing || importing;
+}
+
+function emptyTable(body, columns, message) {
+  body.insertRow().insertCell().colSpan = columns;
+  body.rows[0].cells[0].textContent = message;
+}
+
+function matchesColor(item, value) {
+  return value === 'all' || Boolean(item.colors?.length) === (value === 'marked');
 }
 
 function updateZetaButtons() {
   const busy = zetaBusy() || !data;
-  executeButton.disabled = busy || (approvedIds().length === 0 && pendingFeeIds().length === 0);
+  importButton.disabled = !token || zetaBusy();
+  file.disabled = importButton.disabled;
+  const approved = data ? approvedIds().length : 0;
+  const fees = data ? pendingFeeIds().length : 0;
+  executeButton.disabled = busy || (!approved && !fees);
   auditButton.disabled = busy;
+  downloadButton.disabled = !data?.has_workbook || zetaBusy();
+  document.querySelector('#cash-execute-summary').textContent = data?.has_workbook
+    ? approved + ' pagos aprobados y ' + fees + ' comisiones para cotejar con Zeta antes de cargar.'
+    : 'Importá un Excel para preparar la carga.';
+}
+
+function updateWorkbookSummary() {
+  const movements = data.movements.filter(item => !item.fee_group);
+  const payments = movements.filter(isPayment);
+  const feeCount = movements.filter(isFee).length;
+  workbookStatus.textContent = data.has_workbook
+    ? 'Archivo activo: ' + data.workbook_filename + ' · ' + movements.length + ' movimientos'
+    : 'Todavía no hay un Excel importado.';
+  document.querySelector('#cash-plan-link').textContent = 'Pagos y egresos (' +
+    payments.filter(item => !item.colors?.length).length + ' sin color)';
+  document.querySelector('#cash-fees-link').textContent = 'Comisiones (' + feeCount + ')';
+  document.querySelector('#cash-all-link').textContent = 'Todos los movimientos (' + movements.length + ')';
 }
 
 function renderResults() {
+  if (!data) return;
   const body = document.querySelector('#cash-verified');
   body.replaceChildren();
   const batch = resultScope.value === 'batch' && lastBatch;
-  const events = batch ? data.execution.slice(batch.start) : data.execution;
+  const current = new Set(data.movements.map(item => item.id));
+  const events = batch ? data.execution.slice(batch.start) : resultScope.value === 'current'
+    ? data.execution.filter(event => current.has(event.movement_id)) : data.execution;
   const latest = new Map(events.map(event => [event.movement_id, event]));
   const progress = new Map();
   for (const event of data.execution) {
@@ -131,7 +182,7 @@ function renderResults() {
     else loaded++;
     const row = body.insertRow();
     row.className = verified ? 'cash-result-verified' : 'cash-result-pending';
-    const invoices = (item.invoices || []).map(invoice => invoice.invoice).join(', ');
+    const invoices = Array.isArray(item.invoices) ? item.invoices.map(invoice => invoice.invoice).join(', ') : '';
     const application = verified && item.receipt_id ? [invoices, 'Saldo del recibo ' + item.balance].filter(Boolean).join(' · ') :
       item.description;
     const detail = [stage, item.error || application].filter(Boolean).join(' · ');
@@ -179,27 +230,28 @@ function renderPlan() {
     return movement.review.plan ? 'approved' : 'pending';
   };
   const candidates = data.movements.filter(movement => {
-    const group = movement.review.group || movement.group;
-    const marked = Boolean(movement.colors?.length);
     const status = statusOf(movement);
     const showStatus = planStatus.value === 'all' || status === planStatus.value ||
       (planStatus.value === 'pending' && status === 'review');
-    return showStatus && movement.direction === 'out' && ['review', 'supplier', 'other'].includes(group) &&
-      (planColor.value === 'all' || marked === (planColor.value === 'marked'));
+    return showStatus && isPayment(movement) && matchesColor(movement, planColor.value);
   });
-  if (planOrder.value !== 'original') {
-    const priority = movement => {
-      const status = statusOf(movement);
-      if (status === 'processed') return 2;
-      const group = status === 'review' ? 'pending' : status;
-      return group === planOrder.value ? 0 : 1;
-    };
-    candidates.sort((left, right) => priority(left) - priority(right));
-  }
-  document.querySelector('#plan-count').textContent =
-    candidates.length + ' movimientos para revisar · ' +
-    candidates.filter(movement => statusOf(movement) === 'approved').length + ' aprobados · ' +
-    candidates.filter(movement => movement.review.skipped).length + ' salteados';
+  const priority = movement => {
+    const status = statusOf(movement);
+    if (status === 'processed' || status === 'marked') return 2;
+    return (status === 'review' ? 'pending' : status) === planOrder.value ? 0 : 1;
+  };
+  const sourceOrder = (left, right) => left.sheet.localeCompare(right.sheet, 'es') || left.row - right.row;
+  candidates.sort((left, right) => planOrder.value === 'original' ? sourceOrder(left, right) :
+    priority(left) - priority(right) || right.date.localeCompare(left.date) || sourceOrder(left, right));
+  const updateCount = () => {
+    document.querySelector('#plan-count').textContent = candidates.length + ' visibles · ' +
+      candidates.filter(item => !item.review.plan && !item.review.skipped && statusOf(item) === 'pending').length +
+      ' por aprobar · ' + approvedIds().length + ' listos para cotejar · ' +
+      candidates.filter(item => item.review.skipped).length + ' salteados';
+  };
+  updateCount();
+  if (!candidates.length) emptyTable(body, 7, data.has_workbook
+    ? 'No hay pagos o egresos con estos filtros. Probá Todos o revisá Comisiones.' : 'Importá la planilla de Caja e Itaú.');
   for (const movement of candidates) {
     const row = body.insertRow();
     let saved = movement.review.plan;
@@ -283,6 +335,7 @@ function renderPlan() {
     operation.addEventListener('change', () => setAccounts(account.value));
     for (const field of [supplier, concept, amount, account]) field.addEventListener('input', update);
     skip.addEventListener('click', async () => {
+      if (zetaBusy()) return;
       skip.disabled = true;
       try {
         const result = await request('defer', {id: movement.id, skipped: !movement.review.skipped});
@@ -295,6 +348,7 @@ function renderPlan() {
       }
     });
     approve.addEventListener('click', async () => {
+      if (zetaBusy()) return;
       approve.disabled = true;
       try {
         const result = await request('approve', {
@@ -305,10 +359,7 @@ function renderPlan() {
         saved = movement.review.plan = result.plan;
         movement.review.group = saved.operation === 'receipt' ? 'supplier' : 'other';
         movement.review.skipped = false;
-        document.querySelector('#plan-count').textContent =
-          candidates.length + ' movimientos para revisar · ' +
-          candidates.filter(item => statusOf(item) === 'approved').length + ' aprobados · ' +
-          candidates.filter(item => item.review.skipped).length + ' salteados';
+        updateCount();
         update();
         renderResults();
         statusMessage.textContent = 'Plan aprobado y guardado en Cerecito.';
@@ -322,19 +373,26 @@ function renderPlan() {
 }
 
 function render() {
-  if (!data) return;
+  if (!data || !allMovements.open) return;
   const fragment = document.createDocumentFragment();
-  for (const movement of data.movements) {
+  const completed = completedIds();
+  const visible = data.movements.filter(movement => !movement.fee_group &&
+    (!filter.value || (movement.review.group || movement.group) === filter.value) &&
+    matchesColor(movement, allColor.value));
+  for (const movement of visible) {
     const group = movement.review.group || movement.group;
-    if (filter.value && group !== filter.value) continue;
     const row = fragment.appendChild(document.createElement('tr'));
     row.insertCell().textContent = movement.date;
-    row.insertCell().textContent = movement.sheet;
+    row.insertCell().textContent = movement.sheet + ' · fila ' + movement.row;
     const concept = row.insertCell();
     concept.textContent = movement.concept;
     concept.title = movement.filename + ' · fila ' + movement.row;
     const sign = movement.direction === 'out' ? '−' : '+';
     row.insertCell().textContent = sign + movement.amount + ' ' + movement.currency;
+    row.insertCell().textContent = movement.colors?.length ? 'Marcado en el Excel' :
+      completed.has(movement.id) ? 'Procesado' :
+      group === 'income' || group === 'transfer' ? 'Fuera del lote de egresos' :
+      movement.review.skipped ? 'Salteado' : 'Sin marca';
     const form = row.insertCell().appendChild(document.createElement('form'));
     const category = document.createElement('select');
     category.setAttribute('aria-label', 'Clasificación');
@@ -360,6 +418,7 @@ function render() {
     toggleSupplier();
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      if (zetaBusy()) return;
       save.disabled = true;
       try {
         await request('review', {id: movement.id, group: category.value, supplier: catalogCode(suppliers, supplier.value), remember: remember.checked});
@@ -373,23 +432,26 @@ function render() {
     });
   }
   rows.replaceChildren(fragment);
+  document.querySelector('#cash-all-count').textContent = visible.length + ' movimientos visibles.';
+  if (!visible.length) emptyTable(rows, 6, 'No hay movimientos con estos filtros.');
 }
 
-async function refresh() {
-  data = await request('list', {});
-  renderResults();
-  const selection = filter.value;
-  filter.replaceChildren(new Option('Todos', ''));
-  for (const [value, label] of Object.entries(data.groups)) filter.add(new Option(label, value));
-  filter.value = selection;
-  setCatalogOptions(suppliers, data.suppliers);
-  setCatalogOptions(concepts, data.concepts);
+function renderFees() {
   const fees = document.querySelector('#bank-fee-rows');
   fees.replaceChildren();
-  downloadButton.disabled = !data.has_workbook || executing;
+  const pending = new Set(pendingFeeIds());
+  const allFees = data.movements.filter(isFee);
+  document.querySelector('#cash-fee-count').textContent = allFees.length + ' en la planilla · ' +
+    allFees.filter(fee => fee.colors?.length).length + ' marcadas · ' +
+    pending.size + ' para cotejar y cargar si faltan en Zeta.';
+  const visible = allFees.filter(fee => feeFilter.value === 'all' || pending.has(fee.id));
+  visible.sort((left, right) => Number(pending.has(right.id)) - Number(pending.has(left.id)) ||
+    right.date.localeCompare(left.date) || left.sheet.localeCompare(right.sheet) || left.row - right.row);
+  if (!visible.length) emptyTable(fees, 5, data.has_workbook
+    ? 'No hay comisiones con este filtro.' : 'Importá la planilla para ver las comisiones.');
   const covered = new Set(data.covered_fee_rows || []);
   const feeEvents = new Map(data.execution.map(event => [event.movement_id, event]));
-  for (const fee of data.movements.filter(item => item.individual_bank_fee || item.review.plan?.individual_fee)) {
+  for (const fee of visible) {
     const row = fees.insertRow();
     row.insertCell().textContent = fee.date;
     row.insertCell().textContent = fee.sheet;
@@ -427,8 +489,21 @@ async function refresh() {
       });
     }
   }
-  render();
+}
+
+async function refresh() {
+  data = await request('list', {});
+  updateWorkbookSummary();
+  const selection = filter.value;
+  filter.replaceChildren(new Option('Todos', ''));
+  for (const [value, label] of Object.entries(data.groups)) filter.add(new Option(label, value));
+  filter.value = Object.hasOwn(data.groups, selection) ? selection : '';
+  setCatalogOptions(suppliers, data.suppliers);
+  setCatalogOptions(concepts, data.concepts);
   renderPlan();
+  renderFees();
+  render();
+  renderResults();
 }
 
 resultScope.addEventListener('change', renderResults);
@@ -570,6 +645,11 @@ auditButton.addEventListener('click', async () => {
 });
 
 filter.addEventListener('change', render);
+allColor.addEventListener('change', render);
+allMovements.addEventListener('toggle', render);
+document.querySelector('#cash-all-link').addEventListener('click', () => { allMovements.open = true; });
+feeFilter.addEventListener('change', () => { if (data) renderFees(); });
+importButton.addEventListener('click', () => file.click());
 planColor.addEventListener('change', renderPlan);
 planStatus.addEventListener('change', renderPlan);
 planOrder.addEventListener('change', renderPlan);
@@ -583,27 +663,48 @@ function readFileContent(file) {
 }
 file.addEventListener('change', async () => {
   const selected = file.files[0];
-  if (!selected) return;
-  file.disabled = true;
+  if (!selected || !token || zetaBusy()) return;
+  importing = true;
+  updateZetaButtons();
+  statusMessage.textContent = 'Importando ' + selected.name + '…';
+  let imported = false;
   try {
     const content = await readFileContent(selected);
     const result = await request('import', {filename: selected.name, content});
-    await refresh();
+    imported = true;
     lastBatch = null;
     resultScope.querySelector('option[value="batch"]').disabled = true;
-    resultScope.value = 'history';
-    renderResults();
-    statusMessage.textContent = result.inserted + ' movimientos importados · ' + result.duplicates + ' ya importados · ' +
-      data.movements.filter(item => item.colors?.length).length + ' marcados en el Excel excluidos de la carga';
+    resultScope.value = 'current';
+    planColor.value = 'unmarked';
+    planStatus.value = 'all';
+    planOrder.value = 'pending';
+    feeFilter.value = 'all';
+    filter.value = '';
+    allColor.value = 'all';
+    data = null;
+    workbookStatus.textContent = 'Archivo guardado: ' + selected.name;
+    await refresh();
+    const count = result.inserted + result.duplicates;
+    statusMessage.textContent = 'Excel importado. ' + count + ' movimientos leídos y marcas actualizadas.';
   } catch (error) {
-    statusMessage.textContent = error.message || 'No se pudo leer el archivo.';
+    statusMessage.textContent = imported
+      ? 'El Excel se guardó, pero no se pudo actualizar la vista. ' + error.message
+      : 'No se importó el Excel. ' + (error.message || 'No se pudo leer el archivo.');
   } finally {
     file.value = '';
-    file.disabled = false;
+    importing = false;
+    updateZetaButtons();
+    if (data) renderFees();
   }
 });
 
-fetch('/api/state').then(response => response.json()).then(state => {
-  token = state.token;
+fetch('/api/cash/session').then(async response => {
+  if (!response.ok) throw new Error('No se pudo iniciar el módulo de Caja y bancos.');
+  const session = await response.json();
+  token = session.token;
   return refresh();
-}).catch(error => { statusMessage.textContent = error.message; });
+}).catch(error => {
+  workbookStatus.textContent = 'No se pudo consultar el Excel activo.';
+  statusMessage.textContent = error.message;
+  updateZetaButtons();
+});

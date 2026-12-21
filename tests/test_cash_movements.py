@@ -179,7 +179,9 @@ class CashMovementTests(unittest.TestCase):
             output = BytesIO()
             workbook.save(output)
             import_movements(store, 'actual.xlsx', output.getvalue())
-            current = {row['concept']: row for row in review_movements(store)['movements']}
+            review = review_movements(store)
+            self.assertEqual(review['workbook_filename'], 'actual.xlsx')
+            current = {row['concept']: row for row in review['movements']}
             self.assertEqual(set(current), {'Egreso resaltado', 'Otro egreso'})
             self.assertEqual(current['Egreso resaltado']['row'], 2)
             self.assertEqual(current['Egreso resaltado']['colors'], [])

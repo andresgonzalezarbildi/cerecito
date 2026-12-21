@@ -283,7 +283,8 @@ def review_movements(store):
         covered = covered_fee_rows(db, company, movements)
     return {'movements': movements, 'groups': GROUPS, 'bank_fees': group_bank_fees(movements),
             'covered_fee_rows': sorted(covered), 'has_workbook': workbook is not None,
-            'workbook_id': workbook['rowid'] if workbook else None}
+            'workbook_id': workbook['rowid'] if workbook else None,
+            'workbook_filename': source['filename'] if source else None}
 
 
 def covered_fee_rows(db, company, movements):

@@ -52,6 +52,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self.end_headers();self.wfile.write(body)
             except Exception as error:self.reply({'error':str(error)},400)
             return
+        if path=='/api/cash/session':
+            self.reply({'token':SESSION_TOKEN});return
         if path=='/api/state':
             try:
                 store,jobs=services()
