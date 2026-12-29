@@ -17,7 +17,7 @@ function comparisonPage(){
     ${job?`<p class="muted">Consulta: ${fmt(job.data.from)} a ${fmt(job.data.to)} · ${esc(new Date(job.created).toLocaleString('es-UY'))}</p>`:''}</div>
     <div class="actions"><button class="primary" id="exportCompare" ${!batch||active||busy?'disabled':''}>${active?.data.kind==='comparison'?'Exportando…':finished?'Actualizar comparación':'Exportar de Zeta y comparar'}</button>
     ${finished?'<button id="downloadZetaExcel">Descargar Excel de Zeta</button>':''}</div>
-    ${active?.data.kind==='comparison'?`<p role="status">${esc(active.data.message)}</p><progress aria-label="Exportación en curso"></progress><button id="cancelComparison">Cancelar comparación</button>`:active?'<p class="muted">Hay otro trabajo en curso. Podés comparar cuando termine.</p>':''}
+    ${active?.data.kind==='comparison'?`<p role="status">${esc(active.data.message)}</p><progress aria-label="Exportación en curso"></progress><button id="cancelComparison" ${active.status==='cancelling'?'disabled':''}>${active.status==='cancelling'?'Cancelando…':'Cancelar proceso'}</button>`:active?'<p class="muted">Hay otro trabajo en curso. Podés comparar cuando termine.</p>':''}
     ${job&&['failed','interrupted','cancelled'].includes(job.status)?`<p class="warning">${esc(job.data.error||'La exportación se interrumpió. Volvé a comparar.')}</p>`:''}
     </section>${finished?`<iframe id="comparisonFrame" class="comparison-frame" title="Faltantes y diferencias del ZIP con Zeta" src="comparacion.html?embedded=1" data-job="${esc(job.id)}"></iframe>`:''}`;
   $('exportCompare').onclick=()=>action(async()=>{

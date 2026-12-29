@@ -30,7 +30,7 @@ def services():
     with SERVICE_LOCK:
         if SERVICE is None:
             SERVICE=Store(DATA_DIR)
-            JOB_SERVICE=Jobs(SERVICE)
+            JOB_SERVICE=Jobs(SERVICE,tasks=CASH_TASKS)
     return SERVICE,JOB_SERVICE
 
 class Handler(SimpleHTTPRequestHandler):
@@ -63,7 +63,7 @@ class Handler(SimpleHTTPRequestHandler):
                 # Leer los trabajos primero asegura que un estado final incluya sus resultados.
                 history=jobs.list() if settings.get('company') else []
                 invoices=store.invoices() if settings.get('company') else []
-                self.reply({'token':SESSION_TOKEN,'settings':settings,'invoices':invoices,'catalog':store.catalog() if settings.get('company') else [],'jobs':history,'data_dir':str(DATA_DIR),'sectors':store.sectors() if settings.get('company') else []})
+                self.reply({'token':SESSION_TOKEN,'settings':settings,'invoices':invoices,'catalog':store.catalog() if settings.get('company') else [],'jobs':history,'zeta_task':CASH_TASKS.status(),'data_dir':str(DATA_DIR),'sectors':store.sectors() if settings.get('company') else []})
             except Exception as error:self.reply({'error':str(error)},400)
             return
         if path=='/api/health':
@@ -94,7 +94,7 @@ class Handler(SimpleHTTPRequestHandler):
                 import runtime_paths
                 with SERVICE_LOCK:
                     DATA_DIR=runtime_paths.select_initial_data_directory(data['directory'])
-                    SERVICE=Store(DATA_DIR);JOB_SERVICE=Jobs(SERVICE)
+                    SERVICE=Store(DATA_DIR);JOB_SERVICE=Jobs(SERVICE,tasks=CASH_TASKS)
                 result={'data_dir':str(DATA_DIR)}
             elif path=='/api/configure':store.configure(data)
             elif path=='/api/import':
@@ -129,8 +129,11 @@ class Handler(SimpleHTTPRequestHandler):
                 elif action in {'download','download-month'}:
                     from urllib.parse import quote
                     if action=='download-month':
-                        from cash_audit import download_monthly_exports
-                        filename, body=download_monthly_exports(store)
+                        export=CASH_TASKS.run(store.directory,'download-month',{})
+                        if export.get('cancelled'):
+                            self.reply({'cancelled':True},409);return
+                        filename=export['filename']
+                        body=base64.b64decode(export['archive'])
                         content_type='application/zip'
                     else:
                         filename, body=marked_workbook(store)

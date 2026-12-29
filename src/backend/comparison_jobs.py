@@ -10,6 +10,13 @@ from workspace_store import batch_revision, now
 from zeta_export import period
 
 
+def record_comparison_progress(store, job, message):
+    with store.connect() as db:
+        data = json.loads(db.execute('SELECT data FROM jobs WHERE id=?', (job,)).fetchone()['data'])
+        data['message'] = message
+        db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(data), job))
+
+
 class ComparisonJobs:
     def start_comparison(self, request_id, revision):
         if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request_id):
@@ -30,6 +37,8 @@ class ComparisonJobs:
                 if json.loads(active['data']).get('kind') == 'comparison':
                     return active['id']
                 raise ValueError('Hay una búsqueda o carga en curso. Esperá a que termine para comparar.')
+            if self.tasks.status():
+                raise ValueError('Terminá o cancelá la tarea de Zeta antes de iniciar otra.')
             source = Path(batch.get('path', '')).resolve()
             if not source.is_relative_to((self.store.directory / 'entrada/xml').resolve()) or not source.is_file():
                 raise ValueError('No está disponible el archivo original del lote. Volvé a importar el ZIP.')
@@ -59,16 +68,18 @@ class ComparisonJobs:
         return request_id
 
     def work_comparison(self, job, company, folder, data, event):
-        def update(message):
-            data['message'] = message
-            with self.store.connect() as db:
-                db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(data), job))
         with self.store.connect() as db:
-            db.execute("UPDATE jobs SET status='running' WHERE id=?", (job,))
+            db.execute("UPDATE jobs SET status='running' WHERE id=? AND status='queued'", (job,))
         try:
-            from zeta_export import export
-            result = (self.exporter or export)(folder, data['from'], data['to'], company, update, event.is_set)
-            if event.is_set():
+            if self.exporter is None:
+                result = self.tasks.run(self.store.directory, 'comparison', {
+                    'job': job, 'folder': str(folder), 'from': data['from'], 'to': data['to'],
+                }, task_id=job, cancelled=event.is_set)
+            else:
+                result = self.exporter(folder, data['from'], data['to'], company,
+                                       lambda message: record_comparison_progress(self.store, job, message),
+                                       event.is_set)
+            if event.is_set() or result.get('cancelled'):
                 raise InterruptedError('Comparación cancelada.')
             path = Path(result['path']).resolve()
             if not path.is_relative_to(folder.resolve()) or not path.is_file():
@@ -78,10 +89,12 @@ class ComparisonJobs:
             data['message'] = 'Excel descargado. Comparando con el ZIP…'
             status = 'finished'
         except Exception as error:
-            status = 'cancelled' if event.is_set() else 'failed'
+            status = 'cancelled' if event.is_set() or isinstance(error, InterruptedError) else 'failed'
             data['error'] = str(error)
         with self.store.connect() as db:
             db.execute('UPDATE jobs SET status=?,data=? WHERE id=?', (status, json.dumps(data), job))
+        with self.lock:
+            self.events.pop(job, None)
 
     def comparison_file(self, job, part):
         if part not in {'zip', 'excel'}:

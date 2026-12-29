@@ -278,20 +278,38 @@ def select_supplier_exact(page, supplier, *, confirm_supplier=None):
                'Proveedor seleccionado distinto al correlacionado.')
 
 
-def administration_cashbox(page):
-    options = page.locator('#CAJAIDDOC option:not(:disabled)').evaluate_all(
+def cashbox_code(page, box, selector='#CAJAIDDOC'):
+    labels = {'administration': 'Administración', 'principal': 'Principal'}
+    if box not in labels:
+        raise ValueError('Caja de contado desconocida.')
+    label = labels[box]
+    normalized = unicodedata.normalize('NFD', label.casefold())
+    normalized = ''.join(char for char in normalized if not unicodedata.combining(char))
+    options = page.locator(selector + ' option:not(:disabled)').evaluate_all(
         'options => options.map(o => ({value: o.value, text: o.textContent.trim()}))'
     )
     matches = []
     for option in options:
-        label = unicodedata.normalize('NFD', option['text'].casefold())
-        label = ''.join(char for char in label if not unicodedata.combining(char))
-        label = re.sub(r'^\s*\d+\s*[-–—.:) ]\s*', '', label)
-        if ' '.join(label.split()) in {'caja administracion', 'administracion'} and option['value'] not in {'', '0'}:
+        text = unicodedata.normalize('NFD', option['text'].casefold())
+        text = ''.join(char for char in text if not unicodedata.combining(char))
+        text = re.sub(r'^\s*\d+\s*[-–—.:) ]\s*', '', text)
+        if ' '.join(text.split()) in {'caja ' + normalized, normalized} and option['value'] not in {'', '0'}:
             matches.append(option['value'])
     if len(matches) != 1:
-        raise RuntimeError('Caja Administración no está disponible o es ambigua en el selector de cajas de Zeta.')
+        raise RuntimeError(f'Caja {label} no está disponible o es ambigua en el selector de Zeta.')
     return matches[0]
+
+
+def administration_cashbox(page):
+    return cashbox_code(page, 'administration')
+
+
+def verify_purchase_cashbox(page, invoice, selector='#CAJAIDDOC'):
+    zeta = invoice['zeta']
+    if zeta['comprobante'].startswith('Compra Contado'):
+        expected = cashbox_code(page, zeta.get('caja', 'administration'), selector)
+        if page.locator(selector).input_value() != expected:
+            raise RuntimeError('La caja de Zeta no coincide con la elegida en Cerecito.')
 
 
 def prepare_header(page, invoice, form='Compra Crédito', *, confirm_supplier=None):
@@ -350,7 +368,7 @@ def prepare_header(page, invoice, form='Compra Crédito', *, confirm_supplier=No
     fields=[('#DOCSERIE',c['serie']),('#DOCNUMERO',c['numero']),
                            ('#DOCFECHA1',date.fromisoformat(c['fecha']).strftime('%d/%m/%y')),
                            ('#MNDIDDOC',currency_code),('#CENIDDOC',center_code)]
-    cashbox = administration_cashbox(page) if form.startswith('Compra Contado') else None
+    cashbox = cashbox_code(page, invoice['zeta'].get('caja', 'administration')) if form.startswith('Compra Contado') else None
     if cashbox is not None:
         fields.append(('#CAJAIDDOC', cashbox))
     if currency_code=='2':
@@ -365,7 +383,7 @@ def prepare_header(page, invoice, form='Compra Crédito', *, confirm_supplier=No
     for selector,value in fields:set_control(page,selector,value)
     set_control(page,'#CMPIDDOC',codes[form])
     if cashbox is not None and page.locator('#CAJAIDDOC').input_value() != cashbox:
-        raise RuntimeError('Zeta cambió la Caja Administración después de completar la cabecera.')
+        raise RuntimeError('Zeta cambió la caja elegida después de completar la cabecera.')
     if form=='Compra Crédito' and (page.locator('#DEPIDDOCORIGEN').input_value()!='0' or page.locator('#DEPIDDOCDESTINO').input_value()!='1'):
         raise RuntimeError('Depósitos distintos de los observados: no se inventan valores.')
     if page.locator('#DOCNUMERO').input_value()!=c['numero'] or page.locator('#DOCSERIE').input_value()!=c['serie']:

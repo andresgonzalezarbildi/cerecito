@@ -3,6 +3,7 @@ let state,page='home',cursor=0,preview=[],busy=false,focusKey=null;
 let reviewMode='pending',reviewKeys=[];
 const historyOpen=new Set();
 let historyFilter='pending';
+let monthlyDownloading=false, cancellingTask=false;
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const labels={manual:'Carga manual en Zeta',ready:'Listas para cargar',needs_review:'Necesitan una decisión',existing:'Ya existentes en Zeta',loaded:'Cargadas',skipped:'Salteadas',non_invoice:'Documentos que no son facturas'};
 async function api(path,data){const r=await fetch('/api/'+path,{method:data?'POST':'GET',headers:data?{'Content-Type':'application/json','X-Cerecito-Token':state.token}:{},body:data?JSON.stringify(data):undefined});const v=await r.json();if(!r.ok)throw Error(v.error);return v;}
@@ -10,7 +11,7 @@ const drafts=new Map();
 const batchRevision=batch=>batch?.reset_at||batch?.date;
 function saveDraft(){if(page!=='review'||!focusKey||document.querySelector('[data-invoice-key]')?.dataset.invoiceKey!==focusKey)return;const values={__scrollTop:document.querySelector('.invoice-scroll')?.scrollTop||0};document.querySelectorAll('#content input,#sectorMapping select').forEach(e=>{const key=e.id||e.dataset.sectorVat;if(key)values[key]=e.value;});drafts.set(focusKey,values);}
 function restoreDraft(){if(page!=='review'||!focusKey)return;for(const [key,value] of Object.entries(drafts.get(focusKey)||{})){const e=$(key)||document.querySelector('[data-sector-vat="'+key+'"]');if(!e)continue;e.value=value;if(e.id.startsWith('search'))e.oninput?.();}const scroll=document.querySelector('.invoice-scroll');if(scroll)scroll.scrollTop=drafts.get(focusKey)?.__scrollTop||0;}
-async function refresh(render=true){saveDraft();const previousBatch=batchRevision(state?.settings.batch);state=await api('state');syncResetButton();if(previousBatch!==batchRevision(state.settings.batch)){drafts.clear();focusKey=null;cursor=0;reviewKeys=[];}if(render||(page==='review'&&$('precheckProgress'))){draw();restoreDraft();}}
+async function refresh(render=true){saveDraft();const previousBatch=batchRevision(state?.settings.batch);state=await api('state');syncResetButton();syncCancelButton();if(previousBatch!==batchRevision(state.settings.batch)){drafts.clear();focusKey=null;cursor=0;reviewKeys=[];}if(render||(page==='review'&&$('precheckProgress'))){draw();restoreDraft();}}
 async function action(fn){try{$('notice').textContent='';await fn();}catch(e){$('notice').textContent=e.message;$('notice').scrollIntoView({block:'center'});}}
 function options(kind,value,empty='Elegir…'){return `<option value="">${empty}</option>`+state.catalog.filter(c=>c.kind===kind).map(c=>`<option value="${esc(c.code)}" ${c.code===value?'selected':''}>${esc(c.code)} · ${esc(c.name)}</option>`).join('');}
 function supplierNeedsConfirmation(invoice,supplier){
@@ -99,7 +100,14 @@ async function decide(key,patch,advance=false){
   });
   controls.filter(e=>e.isConnected).forEach(e=>e.disabled=false);
 }
-function review(){const pending=reviewQueue();if(!pending.length){page='summary';draw();return;}cursor=Math.min(cursor,pending.length-1);if(focusKey){const pos=pending.findIndex(i=>i.key===focusKey);if(pos>=0)cursor=pos;}const i=pending[cursor],s=i.source,d=i.decision;focusKey=i.key;$('content').innerHTML=`<section class="card" data-invoice-key="${esc(i.key)}"><div class="invoice-head"><div><p class="muted">Revisión ${cursor+1} de ${pending.length}</p><h2>${esc(s.nombre)}</h2><p>RUT ${esc(s.rut)} · ${esc(s.serie)}/${esc(s.numero)} · ${esc(s.fecha)}</p>${reviewPicker(pending,i)}</div><div><h2>${esc(s.moneda)} ${esc(s.totales.total)}</h2><span class="badge">${esc(i.state==='manual'?labels.manual:i.form)}</span></div></div><div class="warning">${i.reasons.map(esc).join('<br>')}</div><div class="fields"><label>Crédito / Contado<select id="mode" ${i.modeLocked?'disabled title="Crédito según el XML"':''}>${i.modePending?'<option value="" selected>Corroborar modalidad...</option>':''}<option value="credit" ${!i.modePending&&i.mode==='credit'?'selected':''}>Crédito</option><option value="cash" ${!i.modePending&&i.mode==='cash'?'selected':''}>Contado</option></select></label><label>Proveedor<select id="supplier">${options('supplier',d.supplier||i.payload.proveedor.codigoZeta)}</select></label><label>Centro de costos (opcional)<select id="center">${options('center',d.center??i.suggested_center,'Sin centro')}</select></label>${i.mode==='cash'?`<label>Forma de pago<select id="payment">${options('payment',d.payment||i.paymentCode,i.paymentDefault?'Efectivo por defecto':'Elegir...')}</select></label>`:''}</div><div id="identity"></div>${s.lineas.map((l,n)=>lineHTML(i,l,n)).join('')}<div class="actions"><button id="previous" ${cursor===0?'disabled':''}>Anterior</button><button id="skip">Saltear</button><button class="primary" id="confirm">${i.state==='manual'?'Dejar para carga manual y seguir':'Confirmar y siguiente'}</button></div><p class="muted">Cada cambio se guarda inmediatamente.</p></section>`;const picker=$('reviewInvoice');if(picker)picker.onchange=()=>{saveDraft();focusKey=picker.value;draw();restoreDraft();};for(const field of ['mode','supplier','center','payment'])if($(field))$(field).onchange=()=>decide(i.key,{[field]:$(field).value});const supplier=state.catalog.find(c=>c.kind==='supplier'&&c.code===(d.supplier||i.payload.proveedor.codigoZeta));if(supplierNeedsConfirmation(i,supplier)){$('identity').innerHTML=`<div class="warning">Zeta: ${esc(supplier.code)} · ${esc(supplier.name)} · RUT vacío<br>XML: ${esc(s.nombre)} · RUT ${esc(s.rut)}<p><button id="approve">Confirmar relación</button></p></div>`;$('approve').onclick=()=>action(async()=>{await api('supplier/confirm',{key:i.key,code:supplier.code});await refresh();});}for(let n=0;n<s.lineas.length;n++){const ignore=$('ignore'+n);if(ignore)ignore.onclick=()=>decide(i.key,{lines:{[n]:{ignore:!(d.lines?.[n]?.ignore===true||i.auto_ignored_lines?.includes(n)||i.auto_rounding_lines?.includes(n))}}});const search=$('search'+n);if(!search)continue;search.oninput=()=>renderChoices(i,n,search.value,$('kind'+n).value);$('kind'+n).onchange=()=>renderChoices(i,n,search.value,$('kind'+n).value);renderChoices(i,n,'',$('kind'+n).value);if($('rule'+n))$('rule'+n).onclick=()=>action(async()=>{await api('rule',{key:i.key,index:n});$('notice').textContent='Regla confirmada para esta empresa, proveedor e IVA.';});}$('previous').onclick=previousReview;$('skip').onclick=()=>decide(i.key,{skip:true},true);$('confirm').onclick=()=>{if(i.state!=='manual'&&i.reasons.length){$('notice').textContent='Resolvé los campos indicados o salteá esta factura.';return;}decide(i.key,{reviewed:true},true);};}
+function cashboxField(invoice){
+  const selected=invoice.payload.zeta.caja||'administration';
+  return `<label>Caja para esta compra<select id="cashbox">
+    <option value="administration" ${selected==='administration'?'selected':''}>Caja Administración</option>
+    <option value="principal" ${selected==='principal'?'selected':''}>Caja Principal</option>
+  </select></label>`;
+}
+function review(){const pending=reviewQueue();if(!pending.length){page='summary';draw();return;}cursor=Math.min(cursor,pending.length-1);if(focusKey){const pos=pending.findIndex(i=>i.key===focusKey);if(pos>=0)cursor=pos;}const i=pending[cursor],s=i.source,d=i.decision;focusKey=i.key;$('content').innerHTML=`<section class="card" data-invoice-key="${esc(i.key)}"><div class="invoice-head"><div><p class="muted">Revisión ${cursor+1} de ${pending.length}</p><h2>${esc(s.nombre)}</h2><p>RUT ${esc(s.rut)} · ${esc(s.serie)}/${esc(s.numero)} · ${esc(s.fecha)}</p>${reviewPicker(pending,i)}</div><div><h2>${esc(s.moneda)} ${esc(s.totales.total)}</h2><span class="badge">${esc(i.state==='manual'?labels.manual:i.form)}</span></div></div><div class="warning">${i.reasons.map(esc).join('<br>')}</div><div class="fields"><label>Crédito / Contado<select id="mode" ${i.modeLocked?'disabled title="Crédito según el XML"':''}>${i.modePending?'<option value="" selected>Corroborar modalidad...</option>':''}<option value="credit" ${!i.modePending&&i.mode==='credit'?'selected':''}>Crédito</option><option value="cash" ${!i.modePending&&i.mode==='cash'?'selected':''}>Contado</option></select></label><label>Proveedor<select id="supplier">${options('supplier',d.supplier||i.payload.proveedor.codigoZeta)}</select></label><label>Centro de costos (opcional)<select id="center">${options('center',d.center??i.suggested_center,'Sin centro')}</select></label>${i.mode==='cash'?`<label>Forma de pago<select id="payment">${options('payment',d.payment||i.paymentCode,i.paymentDefault?'Efectivo por defecto':'Elegir...')}</select></label>${s.tipo==='111'?cashboxField(i):''}`:''}</div><div id="identity"></div>${s.lineas.map((l,n)=>lineHTML(i,l,n)).join('')}<div class="actions"><button id="previous" ${cursor===0?'disabled':''}>Anterior</button><button id="skip">Saltear</button><button class="primary" id="confirm">${i.state==='manual'?'Dejar para carga manual y seguir':'Confirmar y siguiente'}</button></div><p class="muted">Cada cambio se guarda inmediatamente.</p></section>`;const picker=$('reviewInvoice');if(picker)picker.onchange=()=>{saveDraft();focusKey=picker.value;draw();restoreDraft();};for(const field of ['mode','supplier','center','payment','cashbox'])if($(field))$(field).onchange=()=>decide(i.key,{[field]:$(field).value});const supplier=state.catalog.find(c=>c.kind==='supplier'&&c.code===(d.supplier||i.payload.proveedor.codigoZeta));if(supplierNeedsConfirmation(i,supplier)){$('identity').innerHTML=`<div class="warning">Zeta: ${esc(supplier.code)} · ${esc(supplier.name)} · RUT vacío<br>XML: ${esc(s.nombre)} · RUT ${esc(s.rut)}<p><button id="approve">Confirmar relación</button></p></div>`;$('approve').onclick=()=>action(async()=>{await api('supplier/confirm',{key:i.key,code:supplier.code});await refresh();});}for(let n=0;n<s.lineas.length;n++){const ignore=$('ignore'+n);if(ignore)ignore.onclick=()=>decide(i.key,{lines:{[n]:{ignore:!(d.lines?.[n]?.ignore===true||i.auto_ignored_lines?.includes(n)||i.auto_rounding_lines?.includes(n))}}});const search=$('search'+n);if(!search)continue;search.oninput=()=>renderChoices(i,n,search.value,$('kind'+n).value);$('kind'+n).onchange=()=>renderChoices(i,n,search.value,$('kind'+n).value);renderChoices(i,n,'',$('kind'+n).value);if($('rule'+n))$('rule'+n).onclick=()=>action(async()=>{await api('rule',{key:i.key,index:n});$('notice').textContent='Regla confirmada para esta empresa, proveedor e IVA.';});}$('previous').onclick=previousReview;$('skip').onclick=()=>decide(i.key,{skip:true},true);$('confirm').onclick=()=>{if(i.state!=='manual'&&i.reasons.length){$('notice').textContent='Resolvé los campos indicados o salteá esta factura.';return;}decide(i.key,{reviewed:true},true);};}
 function lineHTML(i,l,n){const choice=i.decision.lines?.[n]||i.proposals[n]?.rule,chosen=state.catalog.find(c=>c.kind===choice?.kind&&c.code===choice?.code);return `<div class="line"><h3>${n+1} · ${esc(l.descripcion)}</h3><p class="muted">Cantidad ${esc(l.cantidad)} · Importe ${esc(l.monto)} · IVA original ${esc(l.indicadorIVA)} · ${esc(i.proposals[n]?.reason)}</p>${chosen?`<p class="badge">Elegida: ${esc(chosen.code)} · ${esc(chosen.name)}</p>`:''}${choice?.ignore?'<p>Línea ignorada; el XML se conserva.</p>':''}<div class="fields"><label>Destino<select id="kind${n}"><option value="article">Artículo</option><option value="concept" ${choice?.kind==='concept'?'selected':''}>Gasto</option></select></label><label>Buscar código o descripción<input id="search${n}" placeholder="Escribí para buscar"></label></div><div class="choices" id="choices${n}"></div><p>${['6','7'].includes(l.indicadorIVA)?`<button id="ignore${n}">${choice?.ignore?'Volver a incluir':'Ignorar línea'}</button>`:''}${chosen?` <button id="rule${n}">Usar también como regla futura</button>`:''}</p></div>`;}
 function supportsVat(destination,indicator){
   return (Array.isArray(destination?.vat)?destination.vat:String(destination?.vat||'').split('|')).includes(indicator);
@@ -282,14 +290,14 @@ function historyMatches(item,latest){
   return resultCategory(item)===historyFilter;
 }
 function results(){
-  const statusNames={queued:'En espera',running:'Procesando',cancelling:'Finalizando el comprobante actual',cancelled:'Cancelado',finished:'Finalizado',failed:'Requiere atención',interrupted:'Interrumpido'};
+  const statusNames={queued:'En espera',running:'Procesando',cancelling:'Cancelando proceso',cancelled:'Cancelado',finished:'Finalizado',failed:'Requiere atención',interrupted:'Interrumpido'};
   const active=state.jobs.find(job=>job.data.kind!=='comparison'&&['queued','running','cancelling'].includes(job.status));
   const title=job=>job.data.precheck?'Búsqueda en Zeta':job.data.save?'Carga de comprobantes':'Verificación';
   const latest=latestHistoryResults();
   const filters=[['pending','Pendientes'],['loaded','Cargadas'],['not_loaded','No cargadas'],['review','Revisar en Zeta'],['all','Todas']];
   const jobs=state.jobs.filter(job=>job.data.kind!=='comparison').map(job=>({job,items:(job.data.items||[]).filter(item=>historyMatches(item,latest))}))
     .filter(({job,items})=>items.length||((job.data.error||['failed','interrupted'].includes(job.status)||(job.status==='cancelled'&&job.data.done<job.data.total))&&['pending','all'].includes(historyFilter)));
-  $('content').innerHTML=(active?`<section class="card job-progress"><p class="eyebrow">EN CURSO</p><h2>${title(active)}</h2><p role="status">${esc(active.data.message||"Preparando la conexión con Zeta…")}</p><progress max="${active.data.total||1}" value="${active.data.done}"></progress><p>${active.data.done} de ${active.data.total} comprobantes procesados</p><button data-cancel="${esc(active.id)}">Cancelar después de esta factura</button></section>`:'')+
+  $('content').innerHTML=(active?`<section class="card job-progress"><p class="eyebrow">EN CURSO</p><h2>${title(active)}</h2><p role="status">${esc(active.data.message||"Preparando la conexión con Zeta…")}</p><progress max="${active.data.total||1}" value="${active.data.done}"></progress><p>${active.data.done} de ${active.data.total} comprobantes procesados</p><button data-cancel="${esc(active.id)}" ${active.status==='cancelling'?'disabled':''}>Cancelar proceso</button></section>`:'')+
     `<div class="history-filters" role="group" aria-label="Filtrar resultados">${filters.map(([value,label])=>`<button data-history-filter="${value}" aria-pressed="${historyFilter===value}" class="${historyFilter===value?'primary':''}">${label}</button>`).join('')}</div>`+
     (jobs.length?`<section class="history-list">${jobs.map(({job,items})=>{
       const pending=(job.data.items||[]).filter(item=>unresolvedResult(item,latest)).length;
@@ -311,9 +319,38 @@ function results(){
   document.querySelectorAll('[data-cancel]').forEach(button=>button.onclick=()=>action(async()=>{await api('jobs/cancel',{id:button.dataset.cancel});await refresh();}));
 }
 async function fileData(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve({filename:file.name,content:r.result.split(',')[1]});r.onerror=reject;r.readAsDataURL(file);});}
+const cancelZetaButton = $('cancelZetaTask');
+function activeZetaTask(){
+  const task=state?.zeta_task;
+  const job=state?.jobs.find(item=>['queued','running','cancelling'].includes(item.status) &&
+    (!task || item.id===task.id));
+  if(job)return {route:'jobs/cancel',id:job.id,cancelling:job.status==='cancelling'||task?.cancelling};
+  if(task)return {route:'cash/cancel',id:task.id,cancelling:task.cancelling};
+  return null;
+}
+function syncCancelButton(){
+  const task=activeZetaTask();
+  cancelZetaButton.hidden=!task;
+  cancelZetaButton.disabled=cancellingTask||Boolean(task?.cancelling);
+  cancelZetaButton.textContent=cancelZetaButton.disabled?'Cancelando…':'Cancelar proceso';
+}
+cancelZetaButton.onclick=async()=>{
+  const task=activeZetaTask();
+  if(!task||cancellingTask)return;
+  cancellingTask=true;
+  syncCancelButton();
+  try{
+    await action(async()=>{await api(task.route,{id:task.id});await refresh();});
+  }finally{
+    cancellingTask=false;
+    syncCancelButton();
+  }
+};
+
 const monthlyDownloadButton = $('downloadZetaMonth');
 monthlyDownloadButton.onclick = async () => {
   const label = monthlyDownloadButton.textContent;
+  monthlyDownloading = true;
   monthlyDownloadButton.disabled = true;
   monthlyDownloadButton.textContent = 'Descargando reportes…';
   try {
@@ -324,7 +361,12 @@ monthlyDownloadButton.onclick = async () => {
         headers: {'Content-Type': 'application/json', 'X-Cerecito-Token': token},
         body: '{}',
       });
-      if (!response.ok) throw new Error((await response.json()).error);
+      if (!response.ok) {
+        const result = await response.json();
+        if (!result.cancelled) throw new Error(result.error);
+        $('notice').textContent = 'Descarga cancelada.';
+        return;
+      }
       const filename = response.headers.get('Content-Disposition')?.split("filename*=UTF-8''")[1];
       const url = URL.createObjectURL(await response.blob());
       const link = document.createElement('a');
@@ -337,8 +379,10 @@ monthlyDownloadButton.onclick = async () => {
       $('notice').textContent = 'ZIP listo con Caja, Banco, Compras y Recibos.';
     });
   } finally {
+    monthlyDownloading = false;
     monthlyDownloadButton.disabled = false;
     monthlyDownloadButton.textContent = label;
+    await refresh(false).catch(()=>{});
   }
 };
 $('import').onchange=()=>action(async()=>{if(!$('import').files[0])return;await api('import',await fileData($('import').files[0]));page='review';cursor=0;focusKey=null;reviewKeys=[];reviewMode='pending';drafts.clear();await refresh();$('import').value='';});$('review').onclick=()=>action(async()=>{await refresh(false);openReview();});$('readyReview').onclick=()=>action(async()=>{await refresh(false);openReview('ready');});$('resetReview').onclick=resetReview;$('summary').onclick=()=>action(async()=>{page='summary';await refresh();});$('results').onclick=()=>action(async()=>{page='results';await refresh();});
@@ -350,7 +394,7 @@ let pollingJobs=false;
 async function pollJobs(){
   if(pollingJobs||!state)return;
   const waiting=page==='review'&&!!$('precheckProgress');
-  if(!waiting&&!state.jobs.some(j=>['queued','running','cancelling'].includes(j.status)))return;
+  if(!waiting&&!monthlyDownloading&&!activeZetaTask())return;
   pollingJobs=true;
   try{await action(()=>refresh(['results','summary','home','comparison'].includes(page)||waiting));}finally{pollingJobs=false;}
 }
@@ -364,7 +408,7 @@ $('dataPath').insertAdjacentHTML('afterend','<label>Carpeta de datos (antes de c
 
 // Si hay una carga en curso, advertir antes de cerrar la ventana dedicada.
 window.addEventListener('beforeunload', event => {
-  if(!state?.jobs?.some(job=>['queued','running','cancelling'].includes(job.status)))return;
+  if(!monthlyDownloading&&!activeZetaTask())return;
   event.preventDefault();
   event.returnValue='';
 });

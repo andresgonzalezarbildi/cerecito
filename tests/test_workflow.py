@@ -358,6 +358,33 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(invoice['paymentDefault'])
         self.assertEqual(invoice['payload']['zeta']['formaPago'],'E1')
 
+    def test_cashbox_is_saved_per_invoice_and_only_sent_for_cash_purchases(self):
+        self.store.decide(self.key, {'mode': 'cash', 'payment': 'E1',
+                                     'lines': {'0': {'kind': 'concept', 'code': 'G1'}}})
+        self.assertEqual(self.store.invoices()[0]['payload']['zeta']['caja'], 'administration')
+        self.store.decide(self.key, {'cashbox': 'principal'})
+        reopened = Store(self.directory)
+        self.assertEqual(reopened.invoices()[0]['payload']['zeta']['caja'], 'principal')
+        with self.assertRaisesRegex(ValueError, 'Caja Administración o Caja Principal'):
+            reopened.decide(self.key, {'cashbox': 'otra'})
+        reopened.decide(self.key, {'mode': 'credit'})
+        self.assertNotIn('caja', reopened.invoices()[0]['payload']['zeta'])
+
+    def test_cashbox_lookup_verifies_live_id_and_rejects_the_wrong_selection(self):
+        from unittest.mock import MagicMock
+        from zeta_compras import verify_purchase_cashbox
+        page = MagicMock()
+        page.locator.return_value.evaluate_all.return_value = [
+            {'value': '2', 'text': '02 - Caja Administración'},
+            {'value': '9', 'text': '09 - Caja Principal'},
+        ]
+        invoice = {'zeta': {'comprobante': 'Compra Contado Gastos', 'caja': 'principal'}}
+        page.locator.return_value.input_value.return_value = '9'
+        verify_purchase_cashbox(page, invoice)
+        page.locator.return_value.input_value.return_value = '2'
+        with self.assertRaisesRegex(RuntimeError, 'caja de Zeta no coincide'):
+            verify_purchase_cashbox(page, invoice)
+
     def test_xml_credit_overrides_stale_cash_choice(self):
         self.store.import_documents('credit.xml',xml(73).replace(b'<FmaPago>1</FmaPago>',b'<FmaPago>2</FmaPago>'))
         self.key=self.store.invoices()[0]['key']

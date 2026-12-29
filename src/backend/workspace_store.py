@@ -364,9 +364,11 @@ class Store:
                 raise ValueError('Comprobante inexistente.')
             if db.execute("SELECT 1 FROM jobs WHERE company=? AND status IN ('queued','running','cancelling')", (company,)).fetchone():
                 raise ValueError('Esperá a que termine el trabajo antes de cambiar decisiones.')
-            allowed = {'mode', 'supplier', 'center', 'payment', 'lines', 'skip', 'reviewed', 'destinationKind', 'skipSupplier', 'groupByVat', 'roundingDestination', 'roundingMode', 'vatTreatments'}
+            allowed = {'mode', 'supplier', 'center', 'payment', 'cashbox', 'lines', 'skip', 'reviewed', 'destinationKind', 'skipSupplier', 'groupByVat', 'roundingDestination', 'roundingMode', 'vatTreatments'}
             if set(patch) - allowed:
                 raise ValueError('Campo de decisión desconocido.')
+            if 'cashbox' in patch and patch['cashbox'] not in ('administration', 'principal'):
+                raise ValueError('Elegí Caja Administración o Caja Principal.')
             if 'groupByVat' in patch and type(patch['groupByVat']) is not bool:
                 raise ValueError('Opción de agrupar por IVA inválida.')
             if 'roundingMode' in patch and patch['roundingMode'] not in {'ignore','load'}:
@@ -751,6 +753,8 @@ class Store:
             if center and not any(c['kind'] == 'center' and c['code'] == center for c in catalog):
                 reasons.append('El centro elegido no está en el catálogo.')
             payload = {'clave': source['clave'], 'cfe': dict(source['totales'], **{k: source[k] for k in ('tipo','serie','numero','fecha','moneda')}), 'referencias': source.get('referencias', []), 'tipoOperacion':'nota_credito_compra' if is_credit_note else 'compra', 'proveedor': {'rut': source['rut'], 'nombre': source['nombre'], 'codigoZeta': provider['code'] if provider else ''}, 'lineas': lines, 'lineasIgnoradas': sorted(manual_ignored | auto_ignored), 'zeta': {'comprobante': form, 'centroCosto': center, 'formaPago':payment['code'] if mode=='cash' and payment else '', 'formaPagoNombre':payment['name'] if mode=='cash' and payment else ''}, 'completo': True, 'estado': 'reviewed' if decision.get('reviewed') else 'auto'}
+            if form.startswith('Compra Contado'):
+                payload['zeta']['caja'] = decision.get('cashbox', 'administration')
             payload['tratamientosIVA']=dict(tax_treatments)
             if generic_override:payload['proveedor']['generico']=True
             if manual_supplier:payload['proveedor']['seleccionManual']=True

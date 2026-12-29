@@ -62,11 +62,13 @@ def export_period(filename):
         workbook.close()
 
 
-def download_cash_report(page, directory, start, end):
+def download_cash_report(page, directory, start, end, cancelled=lambda: False):
     """Confirmar los filtros en el servidor y cotejar las fechas impresas en el archivo."""
     expected = (start.isoformat(), end.isoformat())
     listing = path(page)
     for attempt in range(2):
+        if cancelled():
+            raise InterruptedError('Descarga cancelada.')
         apply_export_filters(page, start.strftime('%d/%m/%y'), end.strftime('%d/%m/%y'))
         with page.expect_response(lambda response: urlsplit(response.url).path == listing
                                   and response.request.method == 'POST', timeout=60_000) as refresh:
@@ -77,7 +79,7 @@ def download_cash_report(page, directory, start, end):
             raise ValueError('Zeta no pudo actualizar los filtros del reporte.')
         page.wait_for_function("""() => !gx.spa.isNavigating() &&
             (typeof gx.evt.processing !== 'boolean' || !gx.evt.processing)""", timeout=20_000)
-        filename = download_excel(page, directory, lambda: False, timeout=90)
+        filename = download_excel(page, directory, cancelled, timeout=90)
         try:
             if export_period(filename) != expected:
                 raise StaleExport(f'Zeta no exportó el período completo del {start:%d/%m/%Y} al {end:%d/%m/%Y}.')
@@ -320,7 +322,7 @@ def open_export_listing(page, listing, label, config, company):
         raise ValueError(f'El listado de {label} no corresponde a la empresa de Cerecito.')
 
 
-def download_monthly_exports(store):
+def download_monthly_exports(store, cancelled=lambda: False):
     today = date.today()
     start = today.replace(day=1)
     end = today
@@ -338,7 +340,7 @@ def download_monthly_exports(store):
             for listing, label, identity in reports:
                 try:
                     open_export_listing(page, listing, label, config, company)
-                    filename = download_cash_report(page, temp, start, end)
+                    filename = download_cash_report(page, temp, start, end, cancelled)
                     if identity is None:
                         validate_export(filename, start=start.isoformat(), end=end.isoformat())
                     else:

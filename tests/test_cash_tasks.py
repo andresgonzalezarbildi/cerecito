@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 import launcher
 from cash_tasks import CashTasks
 from workspace_store import Store
+from workspace_jobs import Jobs
 
 
 class CashTaskTests(unittest.TestCase):
@@ -95,3 +96,63 @@ with process_lock(store.directory / 'estado/bot.lock'):
                 CashTasks().run(directory, 'audit', {})
             with store.connect() as db:
                 self.assertEqual(db.execute("SELECT status FROM jobs WHERE id='carga'").fetchone()[0], 'running')
+
+
+    def test_invoice_and_monthly_report_can_both_be_cancelled_and_retried(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            store = Store(folder / 'datos')
+            store.configure({'rut': '000000000001'})
+            worker = folder / 'worker.py'
+            worker.write_text("""
+import json
+from pathlib import Path
+import sys
+from time import sleep
+
+directory, request, result = map(Path, sys.argv[1:])
+job = json.loads(request.read_text())
+if job['action'] == 'invoice' or job['payload'].get('wait'):
+    signal = request.with_suffix('.cancel')
+    while not signal.exists():
+        sleep(0.02)
+    (directory / (job['action'] + '-detenida')).touch()
+else:
+    result.write_text(json.dumps({'result': {'filename': 'Zeta.zip', 'archive': 'UEs='}}))
+""", encoding='utf-8')
+            runner = CashTasks(worker)
+            jobs = Jobs(store, tasks=runner)
+            event = jobs.events['facturas'] = Event()
+            with store.connect() as db:
+                db.execute("INSERT INTO jobs(id,company,status,data) VALUES('facturas','000000000001','queued','{}')")
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                first = executor.submit(jobs.work, 'facturas', {}, True, event)
+                try:
+                    deadline = monotonic() + 5
+                    while runner.status() is None and monotonic() < deadline and not first.done():
+                        sleep(0.02)
+                    self.assertEqual(runner.status()['action'], 'invoice')
+                    jobs.cancel('facturas')
+                    first.result(timeout=5)
+                finally:
+                    task = runner.status()
+                    if task:
+                        runner.cancel(task['id'])
+            self.assertTrue((store.directory / 'invoice-detenida').exists())
+            self.assertEqual(jobs.list()[0]['status'], 'cancelled')
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                download = executor.submit(runner.run, store.directory, 'download-month', {'wait': True})
+                try:
+                    deadline = monotonic() + 5
+                    while runner.status() is None and monotonic() < deadline and not download.done():
+                        sleep(0.02)
+                    task = runner.status()
+                    self.assertEqual(task['action'], 'download-month')
+                    self.assertTrue(runner.cancel(task['id']))
+                    self.assertEqual(download.result(timeout=5), {'cancelled': True})
+                finally:
+                    task = runner.status()
+                    if task:
+                        runner.cancel(task['id'])
+            self.assertTrue((store.directory / 'download-month-detenida').exists())
+            self.assertEqual(runner.run(store.directory, 'download-month', {})['filename'], 'Zeta.zip')

@@ -17,7 +17,7 @@ from conciliar import BASE,one_file,already_registered,invoice_issues,read_excel
 from revisar_lote import source_index
 from xml_source import preview_net_lines,ignored_line_indices,non_monetary_line_indices,rounding_line_indices,validate_zeta_vat_choice,apply_tax_treatments
 from chrome_connection import connect_chrome,choose_page
-from zeta_compras import LIST,refresh_list,prepare_header,select_supplier_exact,set_control,localized,money,unit_price,input_price,tax_rate,adapt_zeta_rounding,read_totals,confirm_once,SupplierApprovalRequired,validate_supplier_catalog,finish_cash_payment
+from zeta_compras import LIST,refresh_list,prepare_header,select_supplier_exact,set_control,localized,money,unit_price,input_price,tax_rate,adapt_zeta_rounding,read_totals,confirm_once,SupplierApprovalRequired,validate_supplier_catalog,finish_cash_payment,verify_purchase_cashbox
 from zeta_ui_runtime import wait_path,wait_value,select_article,prompt_frame,open_prompt,click_readonly,select_prompt_result
 from informe_pendientes import write_report
 from search_scope import invoice_search_period, search_period, search_window
@@ -321,7 +321,10 @@ def select_expense_concept(page,line):
 
 def save_invoice(page,invoice,plan,profile,state,state_path):
     # Ningún reintento: una pérdida de respuesta bloquea solo esta factura.
+    verify_purchase_cashbox(page,invoice)
     state['guardado_iniciado']=True
+    if 'caja' in invoice['zeta']:
+        state['caja'] = invoice['zeta']['caja']
     confirm_once(page,state,'cabecera',state_path=state_path)
     wait_path(page,'/z.gestion.comprobantes.'+profile['editor'])
     docid=page.locator('#DOCID').input_value()
@@ -364,6 +367,9 @@ def resume_empty_header(page,invoice,source,previous,rows,expected_company):
     click_readonly(page.locator('#BTNENTER'))
     wait_path(page,'/z.gestion.comprobantes.'+profile['editor'])
     if page.locator('#DOCID').input_value()!=state['docid']:raise ValueError('El editor no corresponde a la cabecera parcial.')
+    if profile['code'] in {'23', '28'}:
+        box_field = '#vCAJAIDDOC' if page.locator('select#vCAJAIDDOC').count() else '#CAJAIDDOC'
+        verify_purchase_cashbox(page,invoice,box_field)
     save_operation_state(path,state)
     finish_lines(page,invoice,plan,profile,state,path)
     return state

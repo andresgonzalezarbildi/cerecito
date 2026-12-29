@@ -1,15 +1,35 @@
-"""Jobs use the existing guarded engine; cancellation occurs between invoices."""
+"""Trabajos de facturas con progreso persistente y ejecución cancelable."""
 import json
 import threading
-import uuid
 from workspace_store import batch_revision, now
 from comparison_jobs import ComparisonJobs
+from cash_tasks import CashTasks
+
+
+def record_invoice_progress(store, job, payload, item):
+    if item.get('fase')=='preparacion':
+        with store.connect() as db:
+            data=json.loads(db.execute('SELECT data FROM jobs WHERE id=?',(job,)).fetchone()['data'])
+            data['message']=item['mensaje']
+            data['message_at']=now()
+            db.execute('UPDATE jobs SET data=? WHERE id=?',(json.dumps(data),job))
+        return
+    item=dict(item,**payload.get('identities',{}).get(item['clave'],{}))
+    with store.connect() as db:
+        row = db.execute('SELECT data FROM jobs WHERE id=?', (job,)).fetchone()
+        data = json.loads(row['data'])
+        data['items'].append(item)
+        data['done'] = len(data['items'])
+        data['message']='Comprobando el lote…' if data.get('precheck') else 'Procesando el lote…'
+        db.execute('INSERT INTO attempts(job,key,data,created) VALUES(?,?,?,?)', (job, item['clave'], json.dumps(item), now()))
+        db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(data), job))
 
 
 class Jobs(ComparisonJobs):
-    def __init__(self, store, runner=None, exporter=None):
+    def __init__(self, store, runner=None, exporter=None, tasks=None):
         self.store = store
-        self.runner = runner or self.real_runner
+        self.runner = runner
+        self.tasks = tasks if tasks is not None else CashTasks()
         self.exporter = exporter
         self.lock = threading.Lock()
         self.events = {}
@@ -47,6 +67,8 @@ class Jobs(ComparisonJobs):
                 if running.get('kind') == 'comparison' or reset_batch is not None or bool(running.get('save'))!=bool(save) or bool(running.get('precheck'))!=bool(precheck):
                     raise ValueError('Hay otro trabajo en curso. Espera a que termine; la nueva carga todavia no se inicio.')
                 return active['id']
+            if self.tasks.status():
+                raise ValueError('Terminá o cancelá la tarea de Zeta antes de iniciar otra.')
             batch = self.store.reset_review(reset_batch) if reset_batch is not None else self.store.settings().get('batch',{})
             invoices = self.store.invoices()
             ready = [i for i in invoices if i['can_precheck']] if precheck else [i for i in invoices if i['state'] == 'ready']
@@ -75,28 +97,19 @@ class Jobs(ComparisonJobs):
         return request_id
 
     def work(self, job, payload, save, event):
-        def update(item):
-            if item.get('fase')=='preparacion':
-                with self.store.connect() as db:
-                    data=json.loads(db.execute('SELECT data FROM jobs WHERE id=?',(job,)).fetchone()['data'])
-                    data['message']=item['mensaje']
-                    data['message_at']=now()
-                    db.execute('UPDATE jobs SET data=? WHERE id=?',(json.dumps(data),job))
-                return
-            item=dict(item,**payload.get('identities',{}).get(item['clave'],{}))
-            with self.store.connect() as db:
-                row = db.execute('SELECT data FROM jobs WHERE id=?', (job,)).fetchone()
-                data = json.loads(row['data'])
-                data['items'].append(item)
-                data['done'] = len(data['items'])
-                data['message']='Comprobando el lote…' if data.get('precheck') else 'Procesando el lote…'
-                db.execute('INSERT INTO attempts(job,key,data,created) VALUES(?,?,?,?)', (job, item['clave'], json.dumps(item), now()))
-                db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(data), job))
         with self.store.connect() as db:
-            db.execute("UPDATE jobs SET status='running' WHERE id=?", (job,))
+            db.execute("UPDATE jobs SET status='running' WHERE id=? AND status='queued'", (job,))
         try:
-            code = self.runner(payload, save, update, event.is_set)
-            status = 'cancelled' if event.is_set() else ('finished' if code == 0 else 'failed')
+            if self.runner is None:
+                result = self.tasks.run(self.store.directory, 'invoice', {'job': job, 'batch': payload, 'save': save},
+                                        task_id=job, cancelled=event.is_set)
+                was_cancelled = result.get('cancelled', False)
+                code = result.get('code')
+            else:
+                code = self.runner(payload, save,
+                                   lambda item: record_invoice_progress(self.store, job, payload, item), event.is_set)
+                was_cancelled = False
+            status = 'cancelled' if event.is_set() or was_cancelled else ('finished' if code == 0 else 'failed')
         except Exception as error:
             status = 'cancelled' if event.is_set() else 'failed'
             with self.store.connect() as db:
@@ -105,9 +118,20 @@ class Jobs(ComparisonJobs):
                 db.execute('UPDATE jobs SET data=? WHERE id=?', (json.dumps(data), job))
         with self.store.connect() as db:
             db.execute('UPDATE jobs SET status=? WHERE id=?', (status, job))
+        with self.lock:
+            self.events.pop(job, None)
 
     def cancel(self, job):
-        if job in self.events:
-            self.events[job].set()
+        with self.lock:
+            event = self.events.get(job)
+            if event is None:
+                return
             with self.store.connect() as db:
-                db.execute("UPDATE jobs SET status='cancelling' WHERE id=? AND status IN ('queued','running')", (job,))
+                changed = db.execute(
+                    "UPDATE jobs SET status='cancelling' WHERE id=? AND status IN ('queued','running','cancelling')",
+                    (job,),
+                ).rowcount
+            if changed:
+                event.set()
+        if changed:
+            self.tasks.cancel(job)
