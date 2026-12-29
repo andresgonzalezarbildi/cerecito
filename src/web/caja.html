@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Caja y bancos | Cerecito</title>
   <link rel="stylesheet" href="css/workflow.css">
-  <script src="js/caja.js?v=3" defer></script>
+  <script src="js/caja.js?v=4" defer></script>
 </head>
 <body>
   <header class="app-header"><a href="index.html">Volver a Cerecito</a><h1>Caja y bancos</h1></header>
@@ -14,6 +14,7 @@
       <h2 id="cash-import-heading">Planilla de Caja e Itaú</h2>
       <input id="cash-file" type="file" accept=".xlsx" aria-label="Archivo Excel de Caja e Itaú" hidden>
       <button type="button" id="cash-import-button" disabled>Importar Excel</button>
+      <button type="button" id="cash-cancel" disabled>Cancelar proceso</button>
       <p id="cash-workbook" aria-live="polite">Consultando el archivo activo…</p>
       <p id="cash-status" role="status"></p>
       <nav class="cash-navigation" aria-label="Movimientos del archivo activo">

@@ -3,6 +3,7 @@ const statusMessage = document.querySelector('#cash-status');
 const filter = document.querySelector('#cash-filter');
 const file = document.querySelector('#cash-file');
 const importButton = document.querySelector('#cash-import-button');
+const cancelButton = document.querySelector('#cash-cancel');
 const workbookStatus = document.querySelector('#cash-workbook');
 const allMovements = document.querySelector('#cash-all');
 const allColor = document.querySelector('#cash-all-color');
@@ -26,6 +27,9 @@ let token;
 let data;
 let executing = false;
 let importing = false;
+let cashTask;
+let cancelling = false;
+let taskTimer;
 let lastBatch;
 let auditing = false;
 let auditRows = [];
@@ -82,7 +86,7 @@ function pendingFeeIds() {
 }
 
 function zetaBusy() {
-  return executing || auditing || importing;
+  return executing || auditing || importing || Boolean(cashTask) || cancelling;
 }
 
 function emptyTable(body, columns, message) {
@@ -102,6 +106,7 @@ function updateZetaButtons() {
   const fees = data ? pendingFeeIds().length : 0;
   executeButton.disabled = busy || (!approved && !fees);
   auditButton.disabled = busy;
+  cancelButton.disabled = !cashTask || cancelling || cashTask.cancelling;
   downloadButton.disabled = !data?.has_workbook || zetaBusy();
   document.querySelector('#cash-execute-summary').textContent = data?.has_workbook
     ? approved + ' pagos aprobados y ' + fees + ' comisiones para cotejar con Zeta antes de cargar.'
@@ -209,6 +214,45 @@ async function request(action, payload) {
   if (!response.ok) throw new Error(result.error);
   return result;
 }
+
+function watchCashTask() {
+  if (taskTimer !== undefined || (!executing && !auditing && !cashTask)) return;
+  taskTimer = setTimeout(async () => {
+    const previous = cashTask;
+    try {
+      ({task: cashTask} = await request('task', {}));
+      updateZetaButtons();
+      if (previous && !cashTask && !executing && !auditing && !cancelling) await refresh();
+    } catch (error) {
+      if (cashTask || executing || auditing) batchStatus.textContent = 'No se pudo consultar el proceso. ' + error.message;
+    } finally {
+      taskTimer = undefined;
+      watchCashTask();
+    }
+  }, 400);
+}
+
+cancelButton.addEventListener('click', async () => {
+  if (!cashTask || cancelling) return;
+  cancelling = true;
+  updateZetaButtons();
+  statusMessage.textContent = 'Deteniendo el proceso de Caja y bancos…';
+  try {
+    const result = await request('cancel', {id: cashTask.id});
+    statusMessage.textContent = result.cancelled
+      ? 'Proceso cancelado. Revisá los resultados de las operaciones que habían empezado.'
+      : 'El proceso ya terminó.';
+    batchStatus.textContent = statusMessage.textContent;
+    await refresh();
+  } catch (error) {
+    statusMessage.textContent = 'No se pudo confirmar la cancelación. ' + error.message;
+  } finally {
+    cancelling = false;
+    updateZetaButtons();
+    watchCashTask();
+    if (data) renderFees();
+  }
+});
 
 function planInput(cell, label, element) {
   element.setAttribute('aria-label', label);
@@ -493,6 +537,8 @@ function renderFees() {
 
 async function refresh() {
   data = await request('list', {});
+  cashTask = data.task;
+  watchCashTask();
   updateWorkbookSummary();
   const selection = filter.value;
   filter.replaceChildren(new Option('Todos', ''));
@@ -559,11 +605,14 @@ async function executeSelected(ids, feeIds) {
   resultScope.value = 'batch';
   executing = true;
   updateZetaButtons();
+  watchCashTask();
   statusMessage.textContent = 'Cotejando la última planilla con Zeta antes de cargar…';
   batchStatus.textContent = statusMessage.textContent;
   try {
     const result = await request('execute', {ids, fee_ids: feeIds, workbook_id: data.workbook_id});
-    statusMessage.textContent = result.error ? 'Lote detenido · ' + result.error :
+    statusMessage.textContent = result.cancelled
+      ? 'Lote cancelado. Revisá los resultados de las operaciones que habían empezado.'
+      : result.error ? 'Lote detenido · ' + result.error :
       'Lote terminado · ' + result.loaded + ' cargados · ' +
       result.preflight_excluded + ' excluidos en el cotejo · ' + result.requires_review + ' para revisar.';
     if (result.preflight_excluded) {
@@ -626,11 +675,16 @@ auditButton.addEventListener('click', async () => {
   if (zetaBusy()) return;
   auditing = true;
   updateZetaButtons();
+  watchCashTask();
   const report = document.querySelector('#cash-audit-report');
   report.hidden = true;
   auditStatus.textContent = 'Descargando recibos, caja y banco de Zeta y verificando los movimientos…';
   try {
     const result = await request('audit', {});
+    if (result.cancelled) {
+      auditStatus.textContent = 'Conciliación cancelada.';
+      return;
+    }
     showAudit(result);
     renderAuditRows();
     const {start, end, archive} = result;
@@ -641,6 +695,7 @@ auditButton.addEventListener('click', async () => {
   } finally {
     auditing = false;
     updateZetaButtons();
+    watchCashTask();
   }
 });
 

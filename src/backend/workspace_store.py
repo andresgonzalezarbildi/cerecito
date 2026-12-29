@@ -112,7 +112,7 @@ def detect_catalog_kind(filename,headers,labels):
 
 
 class Store:
-    def __init__(self, directory):
+    def __init__(self, directory, *, recover_jobs=True):
         self.directory = Path(directory)
         (self.directory / 'estado').mkdir(parents=True, exist_ok=True)
         self.path = self.directory / 'estado/cerecito.sqlite'
@@ -123,7 +123,8 @@ class Store:
                 version=int(migration.name.split('_')[0])
                 if version not in applied:
                     db.executescript('BEGIN IMMEDIATE;\n'+migration.read_text(encoding='utf-8')+'\nINSERT OR IGNORE INTO migrations VALUES('+str(version)+",datetime('now'));\nCOMMIT;")
-            db.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('queued','running','cancelling')")
+            if recover_jobs:
+                db.execute("UPDATE jobs SET status='interrupted' WHERE status IN ('queued','running','cancelling')")
 
     @contextmanager
     def connect(self):

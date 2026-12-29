@@ -17,11 +17,13 @@ sys.path.insert(0,str(Path(__file__).resolve().parent/'src/backend'))
 from runtime_paths import APP_DIR,DATA_DIR,APP_URL,PREFERENCES,initialize
 from workspace_store import Store
 from workspace_jobs import Jobs
+from cash_tasks import CashTasks
 
 SESSION_TOKEN=secrets.token_urlsafe(32)
 SERVICE=None
 JOB_SERVICE=None
 SERVICE_LOCK=threading.Lock()
+CASH_TASKS=CashTasks()
 
 def services():
     global SERVICE,JOB_SERVICE
@@ -111,7 +113,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             elif path.startswith('/api/cash/'):
                 from cash_movements import approve_bank_fee, approve_plan, defer_movement, import_movements, marked_workbook, review_movements, save_review
-                from cash_execution import execute_approved, execution_events
+                from cash_execution import execution_events
                 from process_locks import process_lock
                 action=path.removeprefix('/api/cash/')
                 if action=='list':
@@ -120,6 +122,7 @@ class Handler(SimpleHTTPRequestHandler):
                     result['suppliers']=[row for row in entries if row['kind']=='supplier']
                     result['concepts']=[row for row in entries if row['kind']=='concept']
                     result['execution']=execution_events(store,store.company())
+                    result['task']=CASH_TASKS.status()
                 elif action=='import':
                     with process_lock(store.directory/'estado/bot.lock'):
                         result=import_movements(store,data['filename'],base64.b64decode(data['content'],validate=True))
@@ -139,11 +142,12 @@ class Handler(SimpleHTTPRequestHandler):
                     self.end_headers()
                     self.wfile.write(body)
                     return
-                elif action=='execute':
-                    result=execute_approved(store,data['ids'],data.get('fee_ids', ()),data.get('workbook_id'))
-                elif action=='audit':
-                    from cash_audit import audit_cash
-                    result=audit_cash(store)
+                elif action in {'execute','audit'}:
+                    result=CASH_TASKS.run(store.directory,action,data)
+                elif action=='task':
+                    result={'task':CASH_TASKS.status()}
+                elif action=='cancel':
+                    result={'cancelled':CASH_TASKS.cancel(data.get('id'))}
                 elif action in {'review','approve','defer','approve-fee'}:
                     with process_lock(store.directory/'estado/bot.lock'):
                         if action=='review':result=save_review(store,data)
@@ -248,6 +252,8 @@ def main():
         window=open_cerecito_window(APP_URL)
         window.wait()  # La X de la ventana cierra el navegador exclusivo.
     finally:
+        cash_task=CASH_TASKS.status()
+        if cash_task:CASH_TASKS.cancel(cash_task['id'])
         cancel_pending_jobs_before_exit()
         server.shutdown()
         server.server_close()
